@@ -1,7 +1,8 @@
 //! 远端主机：到服务进程的连接，以及经连接执行的文件操作。
 //!
 //! 每个连接目标至多一个连接，登记在进程级的表中，[`fs`](crate::fs) 中的函数遇到虚拟路径时按
-//! 目标取用。连接是一个子进程（通常是 `ssh`）的标准输入输出，对端是服务进程（[`serve`]）。
+//! 目标取用。连接在一对字节流上收发，对端是服务进程（[`serve`]）；SSH 使用子进程管道，
+//! Connector 则将远端进程的管道经 WebSocket 接入。
 //!
 //! 请求是同步的：发出后等待应答。同一连接上可以同时有多个请求，各自等待自己的应答。会等待
 //! 网络的调用不能发生在界面线程上，见 [`forbid_blocking`]。除文件操作外，还可以在远端运行
@@ -44,7 +45,7 @@ use crate::fs::{Kind, Metadata, SaveError};
 pub struct Connection {
     link: Arc<Link>,
     reader: Option<thread::JoinHandle<()>>,
-    /// 对端主机的系统和登录 shell；建立在其他字节流上的连接（见 [`Connection::over`]）为 Unix。
+    /// 对端主机的系统和 shell，由建立连接的传输层提供。
     host: Host,
 }
 
@@ -334,7 +335,22 @@ impl Connection {
         input: impl io::Read + Send + 'static,
         output: impl Write + Send + 'static,
     ) -> io::Result<Self> {
-        Self::establish(input, output, None)
+        Self::over_host(input, output, Host::Unix)
+    }
+
+    /// 在传输层已识别主机类型的一对字节流上建立连接。路径和命令按对端系统解释。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Self::over`]。
+    pub fn over_host(
+        input: impl io::Read + Send + 'static,
+        output: impl Write + Send + 'static,
+        host: Host,
+    ) -> io::Result<Self> {
+        let mut connection = Self::establish(input, output, None)?;
+        connection.host = host;
+        Ok(connection)
     }
 
     fn establish(

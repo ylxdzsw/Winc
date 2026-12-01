@@ -85,12 +85,49 @@ fn launched(
     windows: bool,
 ) -> (Option<String>, Vec<String>, String) {
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-    let launch = launch(shell, cwd.as_bytes().to_vec(), windows, Integration::Off);
+    let launch = launch(shell, cwd.as_bytes().to_vec(), windows, Integration::Off).unwrap();
     (
         launch.program.as_deref().map(text),
         launch.args.iter().map(|arg| text(arg)).collect(),
         text(&launch.cwd),
     )
+}
+
+#[test]
+fn connector_restores_never_spawn_ssh_or_a_local_shell() {
+    let target = winc_backend::Target::connector("-Build_9").unwrap();
+    let dir = winc_backend::virtual_path(&target, b"/srv");
+    assert!(
+        launch(
+            Some("sh"),
+            os_bytes(dir.as_os_str()),
+            cfg!(windows),
+            Integration::Off
+        )
+        .is_none()
+    );
+
+    let mut editor = winc_editor::Editor::default();
+    editor.open_folder_later(&dir).unwrap();
+    let mut app = App::for_test(
+        editor,
+        winc_config::Config {
+            terminal_enabled: Some(true),
+            ..Default::default()
+        },
+    );
+    let session = TerminalSession {
+        tabs: vec![PathBuf::from("relative"), PathBuf::new()],
+        open: true,
+        ..Default::default()
+    };
+    app.restore_terminal(&session);
+    assert_eq!(
+        app.terminal.error.as_deref(),
+        Some(t!("terminal-connector-unsupported"))
+    );
+    assert!(app.terminal.want.is_empty());
+    assert!(!app.terminal_connected());
 }
 
 #[test]

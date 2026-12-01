@@ -1,7 +1,7 @@
-//! Git 的 HTTP(S) 凭据和远程连接的 SSH 登录密码的保存位置：操作系统的凭据存储，不写入文件。
+//! Git 的 HTTP(S) 凭据、SSH 登录密码和 Connector 控制端令牌保存在系统凭据存储中，不写入配置文件。
 //!
-//! macOS 为钥匙串，Windows 为凭据管理器，其他 Unix 平台为 Secret Service（D-Bus）。两类条目分属
-//! 两个服务名（[`GIT`]、[`SSH`]），内容都是用户名、换行符和密码。Git 条目的名称是 `协议://主机`
+//! macOS 为钥匙串，Windows 为凭据管理器，其他 Unix 平台为 Secret Service（D-Bus）。各类条目分属
+//! 不同的服务名，Git 和 SSH 的内容都是用户名、换行符和密码。Git 条目的名称是 `协议://主机`
 //! 或 `协议://用户名@主机`，SSH 条目的名称是连接目标。测试中使用进程内的表，不访问系统的凭据存储。
 
 #[cfg(all(target_os = "macos", not(test)))]
@@ -42,8 +42,8 @@ mod imp {
         true
     }
 
-    pub(super) fn delete(service: &str, name: &str) {
-        entries().remove(&key(service, name));
+    pub(super) fn delete(service: &str, name: &str) -> bool {
+        entries().remove(&key(service, name)).is_some()
     }
 
     pub(super) fn names(service: &str) -> Vec<String> {
@@ -57,6 +57,23 @@ mod imp {
 const GIT: &str = "Winc Git";
 /// 远程连接的 SSH 登录密码所属的服务名，与 [`GIT`] 分开：关闭其中一类时只清除这一类。
 const SSH: &str = "Winc SSH";
+/// Controller tokens belong to the gateway, not to individual machines or SSH hosts.
+const CONNECTOR: &str = "Winc Connector";
+
+/// 从系统凭据存储读取固定网关的控制端令牌；可能等待用户解锁，应在后台线程调用。
+pub(crate) fn connector_token() -> Result<String, String> {
+    imp::get(CONNECTOR, winc_connector::GATEWAY)
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| winc_i18n::t!("workspace-connector-token-needed").to_owned())
+}
+
+pub(crate) fn save_connector_token(token: &str) -> bool {
+    available() && imp::set(CONNECTOR, winc_connector::GATEWAY, token)
+}
+
+pub(crate) fn forget_connector_token() -> bool {
+    imp::delete(CONNECTOR, winc_connector::GATEWAY)
+}
 
 /// 一份已保存的凭据。
 #[derive(Clone, PartialEq, Eq)]

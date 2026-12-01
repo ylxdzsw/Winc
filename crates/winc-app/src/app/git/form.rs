@@ -53,6 +53,8 @@ pub(crate) enum FormKind {
     Rebase(Box<RebaseForm>),
     /// 连接远端主机：主机、端口，见 [`crate::app::remote`]。
     Connect,
+    /// Set the gateway's controller token, or confirm removal of the saved token.
+    ConnectorToken { remove: bool },
     /// 推送或拉取：远程、分支、会送出或带来的提交；推送可一并推送标签，拉取可选变基。
     Transfer(Box<TransferForm>),
 }
@@ -107,6 +109,7 @@ impl FormKind {
             FormKind::Question(prompt, origin) => Some(QuestionView::of(prompt, origin.as_deref())),
             FormKind::Remote { editing } => Some(QuestionView::remote(editing.as_deref())),
             FormKind::Connect => Some(QuestionView::connect()),
+            FormKind::ConnectorToken { remove } => Some(QuestionView::connector_token(*remove)),
             FormKind::GoToRevision => Some(QuestionView::go_to_revision()),
             FormKind::CompareRevision { commit } => Some(QuestionView::compare_revision(commit)),
             FormKind::LogPath => Some(QuestionView::log_path()),
@@ -424,6 +427,18 @@ impl App {
                 self.remote_plan(editing.as_deref(), dialog.name.text(), dialog.second.text())
             }
             FormKind::Connect => self.connect_plan(dialog),
+            FormKind::ConnectorToken { remove } => FormPlan {
+                problem: None,
+                confirm: if *remove {
+                    t!("workspace-connector-remove-button")
+                } else {
+                    t!("common-save")
+                },
+                enabled: *remove || !dialog.name.text().trim().is_empty(),
+                base: String::new(),
+                base_enabled: false,
+                dir: None,
+            },
             FormKind::Transfer(form) => self.transfer_plan(dialog, form),
             FormKind::GoToRevision | FormKind::CompareRevision { .. } => {
                 let revision = dialog.name.text().trim();
@@ -642,6 +657,10 @@ impl App {
             self.submit_connect();
             return;
         }
+        if let FormKind::ConnectorToken { remove } = dialog.kind {
+            self.submit_connector_token(remove);
+            return;
+        }
         if matches!(dialog.kind, FormKind::GoToRevision) {
             let revision = dialog.name.text().trim().to_owned();
             self.close_form_dialog();
@@ -699,6 +718,7 @@ impl App {
             }
             FormKind::Question(..)
             | FormKind::Connect
+            | FormKind::ConnectorToken { .. }
             | FormKind::GoToRevision
             | FormKind::CompareRevision { .. }
             | FormKind::RenameGroup

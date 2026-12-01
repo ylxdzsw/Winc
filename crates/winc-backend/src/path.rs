@@ -4,7 +4,7 @@
 //!
 //! - Unix：`/dev/null/winc-remote:<目标>/…`。`/dev/null` 是字符设备而不是目录，其下的任何路径
 //!   对包括 root 在内的所有用户都以「不是目录」失败，也无法被创建。
-//! - Windows：设备命名空间中的 `\\.\winc-remote-<目标>\…`，没有同名的设备。
+//! - Windows：设备命名空间中的 `\\.\winc-remote-<SSH 目标>\…` 或 `\\.\winc-connector-<名称>\…`，没有同名的设备。
 //!
 //! `join`、`parent`、`strip_prefix` 等 `Path` 操作在虚拟路径上与本机路径行为相同。
 
@@ -23,9 +23,6 @@ const BASE: [&str; 2] = ["dev", "null"];
 /// 虚拟根的固定前缀，其后是连接目标。Unix 上以 `:` 结尾：远端路径写作 `主机:/路径`。
 #[cfg(unix)]
 const PREFIX: &str = "winc-remote:";
-/// 虚拟根的固定前缀，其后是连接目标。Windows 的设备名不能含 `:`，以 `-` 结尾。
-#[cfg(windows)]
-const PREFIX: &str = "winc-remote-";
 
 /// 虚拟路径指向的位置：连接目标和远端主机上的路径。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,10 +206,27 @@ pub fn relative_lossy(path: &Path, root: &Path) -> Option<String> {
 fn root(target: &Target) -> PathBuf {
     #[cfg(unix)]
     let text = format!("/{}/{}/{PREFIX}{}", BASE[0], BASE[1], target.as_str());
-    // Windows 的设备名中不能有 `:`：连接目标中的 `:` 写成 `+`（连接目标中没有这个字符）。
     #[cfg(windows)]
-    let text = format!(r"\\.\{PREFIX}{}\", target.as_str().replace(':', "+"));
+    let text = format!(r"\\.\{}\", device_name(target));
     PathBuf::from(text)
+}
+
+// Windows 上已有的 SSH 设备名用 `+` 表示 `:`（包括 `connector:22`）；
+// Connector 使用另一个设备名前缀，在还原 SSH 地址之前识别。
+#[cfg(any(windows, test))]
+fn device_name(target: &Target) -> String {
+    match target.connector_name() {
+        Some(name) => format!("winc-connector-{name}"),
+        None => format!("winc-remote-{}", target.as_str().replace(':', "+")),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn device_target(device: &str) -> Option<Target> {
+    if let Some(name) = device.strip_prefix("winc-connector-") {
+        return Target::connector(name);
+    }
+    Target::new(&device.strip_prefix("winc-remote-")?.replace('+', ":"))
 }
 
 /// 消耗 `components` 开头属于虚拟根的部分并返回连接目标；不是虚拟路径时返回 `None`。
@@ -229,7 +243,7 @@ fn leading_target(components: &mut std::path::Components<'_>) -> Option<Target> 
     let Component::Normal(first) = components.next()? else {
         return None;
     };
-    Target::new(first.to_str()?.strip_prefix(PREFIX)?)
+    Target::from_id(first.to_str()?.strip_prefix(PREFIX)?)
 }
 
 /// 消耗 `components` 开头属于虚拟根的部分并返回连接目标；不是虚拟路径时返回 `None`。
@@ -241,7 +255,7 @@ fn leading_target(components: &mut std::path::Components<'_>) -> Option<Target> 
     let std::path::Prefix::DeviceNS(device) = prefix.kind() else {
         return None;
     };
-    Target::new(&device.to_str()?.strip_prefix(PREFIX)?.replace('+', ":"))
+    device_target(device.to_str()?)
 }
 
 /// 返回 `from` 一项复制到目录 `to` 之下时用的名字 `name`。

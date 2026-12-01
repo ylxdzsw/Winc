@@ -140,18 +140,20 @@ pub(super) fn set(service: &str, name: &str, secret: &str) -> bool {
     Session::open().is_ok_and(|session| session.create(service, name, secret).is_ok())
 }
 
-pub(super) fn delete(service: &str, name: &str) {
-    let Ok(session) = Session::open() else {
-        return;
-    };
-    for item in session
-        .search(&attributes(service, Some(name)))
-        .unwrap_or_default()
-    {
-        if let Ok(item) = proxy(&session.connection, item.as_str(), "Item") {
-            let _ = item.call::<_, _, OwnedObjectPath>("Delete", &());
+pub(super) fn delete(service: &str, name: &str) -> bool {
+    let delete = || -> zbus::Result<bool> {
+        let session = Session::open()?;
+        let items = session.search(&attributes(service, Some(name)))?;
+        for item in &items {
+            let item = proxy(&session.connection, item.as_str(), "Item")?;
+            let prompt: OwnedObjectPath = item.call("Delete", &())?;
+            if prompt.as_str() != NONE && session.prompt(&prompt)?.is_none() {
+                return Ok(false);
+            }
         }
-    }
+        Ok(!items.is_empty())
+    };
+    delete().unwrap_or(false)
 }
 
 pub(super) fn names(service: &str) -> Vec<String> {

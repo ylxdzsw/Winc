@@ -11,6 +11,21 @@ fn remote(path: &Path) -> String {
 }
 
 #[test]
+fn connector_roots_do_not_alias_persisted_ssh_paths() {
+    for (target, device) in [
+        (Target::connector("22"), "winc-connector-22"),
+        (Target::new("connector:22"), "winc-remote-connector+22"),
+        (Target::new("[::1]:22"), "winc-remote-[++1]+22"),
+    ] {
+        let target = target.unwrap();
+        assert_eq!(device_name(&target), device);
+        assert_eq!(device_target(device), Some(target.clone()));
+        let path = virtual_path(&target, b"/srv");
+        assert_eq!(locate(&path).unwrap().target, target);
+    }
+}
+
+#[test]
 fn remote_paths_survive_a_round_trip() {
     let paths: [&[u8]; 6] = [
         b"/",

@@ -18,8 +18,8 @@ pub(super) fn set(service: &str, name: &str, secret: &str) -> bool {
     set_generic_password(service, name, secret.as_bytes()).is_ok()
 }
 
-pub(super) fn delete(service: &str, name: &str) {
-    let _ = delete_generic_password(service, name);
+pub(super) fn delete(service: &str, name: &str) -> bool {
+    delete_generic_password(service, name).is_ok()
 }
 
 pub(super) fn names(service: &str) -> Vec<String> {

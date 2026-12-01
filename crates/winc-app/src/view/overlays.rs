@@ -387,6 +387,11 @@ pub(super) fn draw_picker(app: &mut App, frame: &mut Frame<'_>) {
         t!("workspace-picker-languages-placeholder")
     } else if app.overlays.picker.notices {
         t!("workspace-picker-notices-placeholder")
+    } else if matches!(
+        app.overlays.picker.remote.as_ref().map(|list| &list.stage),
+        Some(crate::app::remote::picker::Stage::Connector(_))
+    ) {
+        t!("workspace-connector-placeholder")
     } else if app.overlays.picker.remote.is_some() {
         match app.remote_picker_host() {
             Some(_) => t!("workspace-picker-remote-folders-placeholder"),

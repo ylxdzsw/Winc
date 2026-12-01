@@ -271,6 +271,17 @@ pub(crate) struct TerminalPanel {
 }
 
 impl TerminalPanel {
+    /// 丢弃尚未创建的终端及其并行保存的标签属性。
+    fn clear_wanted(&mut self) {
+        self.want.clear();
+        self.want_names.clear();
+        self.want_shells.clear();
+        self.want_into.clear();
+        self.want_editor.clear();
+        self.want_groups.clear();
+        self.want_active = None;
+    }
+
     /// 正在看的标签。
     pub fn tab(&self) -> Option<&TermTab> {
         self.tabs.get(self.active)
@@ -575,13 +586,10 @@ impl App {
         t.group_at = 0;
         t.panel_at = 0;
         t.drag_opened = false;
-        t.want_groups.clear();
-        t.want.clear();
-        t.want_names.clear();
-        t.want_shells.clear();
-        t.want_into.clear();
-        t.want_editor.clear();
-        t.want_active = None;
+        t.clear_wanted();
+        t.pending_input = None;
+        t.run_queue.clear();
+        t.error = None;
         t.active = 0;
         t.client = None;
         t.ready = false;
@@ -865,12 +873,7 @@ impl App {
             let empty = self.terminal.panel_tab_count() == 0 && self.terminal.want.is_empty();
             self.open_terminal_panel();
             if empty {
-                self.terminal.want.clear();
-                self.terminal.want_names.clear();
-                self.terminal.want_shells.clear();
-                self.terminal.want_into.clear();
-                self.terminal.want_editor.clear();
-                self.terminal.want_groups.clear();
+                self.terminal.clear_wanted();
             }
         }
         let t = &mut self.terminal;

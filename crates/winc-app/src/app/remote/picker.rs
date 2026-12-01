@@ -12,6 +12,8 @@
 //!
 //! 目录内容在后台读取并按目录缓存，选中的子目录提前读取，进入时通常不必等待。
 
+mod connector;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,6 +26,7 @@ use super::{After, parse_destination};
 use crate::app::animation::Card;
 use crate::app::workspace::project::opens_on_host;
 use crate::app::{App, Focus, UserEvent};
+use connector::{Discovery, TokenChange};
 
 /// 面板的内容。
 pub(crate) struct RemoteList {
@@ -40,6 +43,8 @@ pub(crate) struct RemoteList {
 pub(crate) enum Stage {
     /// 选择主机或最近的远端目录。
     Hosts,
+    /// Discover machines through the fixed Connector gateway.
+    Connector(Discovery),
     /// 浏览主机 `target` 上的目录 `dir`（绝对路径，根目录以外不以 `/` 结尾）；`home` 是主目录。
     Browse {
         target: Target,
@@ -84,7 +89,9 @@ impl Row {
             }
             RowAction::AddHere => Some(t!("workspace-picker-remote-hint-add")),
             RowAction::Enter(_) => Some(t!("workspace-picker-remote-hint-enter")),
-            RowAction::Host(_) => Some(t!("workspace-picker-remote-hint-edit")),
+            RowAction::Host(ref target) if target.connector_name().is_none() => {
+                Some(t!("workspace-picker-remote-hint-edit"))
+            }
             _ => None,
         }
     }
@@ -123,6 +130,11 @@ enum RowAction {
     Recent(PathBuf),
     /// 打开连接对话框，填写新主机。
     NewHost,
+    Connector,
+    Token {
+        remove: bool,
+    },
+    Unavailable(&'static str),
     /// 在编辑器中打开用户的 `ssh` 配置文件。
     Config,
     /// 连接主机，再浏览其上的目录。
@@ -321,6 +333,7 @@ impl App {
         let adding = list.adding;
         let rows = match &list.stage {
             Stage::Hosts => self.host_rows(&typed),
+            Stage::Connector(discovery) => discovery.rows(&typed),
             Stage::Browse { target, home, dir } => {
                 let (target, home, dir) = (target.clone(), home.clone(), dir.clone());
                 self.fetch_remote_listing(&target, &dir);
@@ -348,6 +361,16 @@ impl App {
                 icon: RowIcon::Host,
                 removable: false,
                 action: RowAction::NewHost,
+            });
+        }
+
+        if fits("Connector") {
+            rows.push(Row {
+                title: "Connector…".into(),
+                detail: t!("workspace-connector-discover").into(),
+                icon: RowIcon::Host,
+                removable: false,
+                action: RowAction::Connector,
             });
         }
 
@@ -386,18 +409,26 @@ impl App {
             }
         }
         for host in &listed {
-            let Some(target) = Target::new(host).filter(|_| fits(host)) else {
+            let Some(target) = Target::from_id(host).filter(|_| fits(host)) else {
                 continue;
             };
             // 只标出已连接的主机；选中一行后可用的按键写在行尾，不在每一行重复说明。
-            let detail = if winc_backend::remote::is_connected(&target) {
+            let mut detail = if winc_backend::remote::is_connected(&target) {
                 t!("workspace-picker-remote-connected")
             } else {
                 ""
-            };
+            }
+            .to_owned();
+            if target.connector_name().is_some() {
+                detail = if detail.is_empty() {
+                    "Connector".into()
+                } else {
+                    format!("Connector · {detail}")
+                };
+            }
             rows.push(Row {
-                title: host.clone(),
-                detail: detail.to_owned(),
+                title: target.connector_name().unwrap_or(host).into(),
+                detail,
                 icon: RowIcon::Host,
                 removable: !kept.contains(host),
                 action: RowAction::Host(target),
@@ -511,6 +542,7 @@ impl App {
                 Some(t!("workspace-picker-remote-invalid-host").to_owned())
             }
             Stage::Hosts => None,
+            Stage::Connector(discovery) => discovery.message(&list.rows),
             Stage::Browse { target, dir, .. } => {
                 match list.listings.get(&(target.clone(), dir.clone())) {
                     None | Some(Listing::Loading) => {
@@ -534,7 +566,7 @@ impl App {
     pub(crate) fn remote_picker_host(&self) -> Option<&str> {
         match &self.overlays.picker.remote.as_ref()?.stage {
             Stage::Browse { target, .. } => Some(target.as_str()),
-            Stage::Hosts => None,
+            Stage::Hosts | Stage::Connector(_) => None,
         }
     }
 
@@ -555,10 +587,15 @@ impl App {
         };
         let browsing = match &list.stage {
             Stage::Browse { target, dir, .. } => Some((target.clone(), dir.clone())),
-            Stage::Hosts => None,
+            Stage::Hosts | Stage::Connector(_) => None,
         };
         let adding = list.adding;
         match (action, browsing) {
+            (RowAction::Connector, _) => self.discover_connector(TokenChange::None),
+            (RowAction::Token { remove }, _) => self.open_connector_token(remove),
+            (RowAction::Unavailable(message), _) => {
+                self.notify(crate::app::NoticeKind::Error, message)
+            }
             (RowAction::Recent(folder), _) => {
                 self.close_picker();
                 self.reopen_remote(&folder);
@@ -613,6 +650,19 @@ impl App {
 
     /// 关闭面板，在连接对话框中填上 `target`；`start` 为真时立即开始连接，否则留给用户修改。
     fn connect_from_picker(&mut self, target: &Target, start: bool) {
+        if let Some(name) = target.connector_name() {
+            let system = self.overlays.picker.remote.as_ref().and_then(|list| {
+                let Stage::Connector(Discovery::Ready(machines)) = &list.stage else {
+                    return None;
+                };
+                machines
+                    .iter()
+                    .find(|m| m.name == name)
+                    .map(|m| m.system.clone())
+            });
+            self.close_picker();
+            return self.remote_open_on(target.clone(), String::new(), After::Browse, system);
+        }
         self.close_picker();
         let port = target
             .port()
@@ -640,7 +690,9 @@ impl App {
         };
         // 移除主机时连同为它指定的密钥文件。
         let host = match item.map(|item| &item.action) {
-            Some(RowAction::Host(target)) => Some(target.clone()),
+            Some(RowAction::Host(target)) if target.connector_name().is_none() => {
+                Some(target.clone())
+            }
             _ => None,
         };
         let selected = self.overlays.picker.selected;
@@ -677,7 +729,7 @@ impl App {
     /// 目录阶段按 `Esc`：回到主机面板（上一步），返回真；主机阶段返回假，由调用方关闭面板。
     pub(in crate::app) fn remote_picker_back(&mut self) -> bool {
         let browsing = (self.overlays.picker.remote.as_ref())
-            .is_some_and(|list| matches!(list.stage, Stage::Browse { .. }));
+            .is_some_and(|list| !matches!(list.stage, Stage::Hosts));
         if browsing {
             self.open_remote_picker();
         }
@@ -694,7 +746,11 @@ impl App {
             .and_then(|&i| list.rows.get(i));
         let Stage::Browse { dir, .. } = &list.stage else {
             let edited = match (key, row.map(|row| &row.action)) {
-                (Key::Named(NamedKey::Tab), Some(RowAction::Host(target))) => target.clone(),
+                (Key::Named(NamedKey::Tab), Some(RowAction::Host(target)))
+                    if target.connector_name().is_none() =>
+                {
+                    target.clone()
+                }
                 _ => return false,
             };
             self.connect_from_picker(&edited, false);
@@ -759,6 +815,7 @@ impl App {
 
     /// 收下后台读好的目录；正在浏览的目录读好时重新生成各行，选中的行保持不变。
     pub(in crate::app) fn poll_remote_listings(&mut self) {
+        self.poll_connector_picker();
         let listed: Vec<Listed> = {
             let mut results = (self.remote.listed.0.lock()).unwrap_or_else(PoisonError::into_inner);
             std::mem::take(&mut *results)

@@ -30,7 +30,7 @@ impl Action {
             AddFolder => "Add Folder to Project",
             SaveProjectAs => "Save Project As…",
             OpenProject => "Open Project…",
-            RemoteConnect => "Remote: Connect to SSH Host…",
+            RemoteConnect => "Remote: Connect via SSH or Connector…",
             RemoteDisconnect => "Remote: Disconnect",
             OpenRecent => "Open Recent",
             Save => "Save",

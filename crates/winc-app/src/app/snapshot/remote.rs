@@ -153,7 +153,10 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     let target = loopback("app-remote-open");
     let link = dir.with_extension("link");
     app.open_remote_picker();
-    assert_eq!(titles(&app)[..2], ["新主机…", "app-remote-open"]);
+    assert_eq!(
+        titles(&app)[..3],
+        ["新 SSH 主机…", "Connector…", "app-remote-open"]
+    );
     // 新主机：在对话框中填写主机和端口。填写的内容无效时不能连接，原因写在输入框里。
     app.picker_accept();
     let dialog = |app: &App| {
@@ -178,12 +181,14 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
 
     // 选中已连接的主机：经对话框连接，成功后进入选择目录的面板，从主目录开始。
     app.picker_move(true);
+    app.picker_move(true);
     app.picker_accept();
     assert!(app.overlays.form_dialog.is_none());
     assert_eq!(app.remote_picker_host(), Some("app-remote-open"));
     // `Esc` 回到上一步（主机面板），再选一次回来。
     assert!(app.remote_picker_back());
     assert!(app.remote_picker_host().is_none() && !app.remote_picker_back());
+    app.picker_move(true);
     app.picker_move(true);
     app.picker_accept();
     assert_eq!(app.remote_picker_host(), Some("app-remote-open"));
@@ -575,6 +580,7 @@ fn shoot_remote_picker() {
     shoot(&mut app, "remote-dialog-failed");
     app.close_form_dialog();
     app.picker_move(true);
+    app.picker_move(true);
     app.picker_accept();
     typed(&mut app, &format!("{}/", dir.display()));
     shoot(&mut app, "remote-browse");
@@ -591,6 +597,7 @@ fn shoot_remote_picker() {
     app.open_remote_picker();
     shoot(&mut app, "remote-hosts-recent");
     // 选中最近的目录（行尾有「✕」）和主机（提示可以修改）。
+    app.picker_move(true);
     app.picker_move(true);
     shoot(&mut app, "remote-hosts-forget");
     app.picker_move(true);

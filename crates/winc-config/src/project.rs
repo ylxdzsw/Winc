@@ -1,7 +1,7 @@
 //! 项目文件（`.winc-project`）：一组目录的定义，可提交到版本库。
 //!
 //! 文件为 JSONC，`folders` 列出各目录：`path` 为相对项目文件所在目录的路径或绝对路径，`name`
-//! 为可选的显示名；远端目录另写 `host`（`ssh` 主机名），`path` 为远端绝对路径。第一项为打开的
+//! 为可选的显示名；远端目录另写 `host`（连接目标的标识），`path` 为远端绝对路径。第一项为打开的
 //! 目录，其余为附加目录。打开的标签等现场记在状态文件中（见 [`crate::Session`]），不写入项目
 //! 文件。改写时只替换 `folders` 的值，保留其余内容和注释。
 //!
@@ -113,7 +113,7 @@ pub fn parse_project(text: &str, dir: &Path) -> Option<Vec<ProjectFolder>> {
             let path = match (host, entry.get("path").and_then(Json::as_str)) {
                 (_, Some("")) => return None,
                 (Some(host), Some(path)) => {
-                    let target = winc_backend::Target::new(host)?;
+                    let target = winc_backend::Target::from_id(host)?;
                     winc_backend::virtual_path(&target, path.as_bytes())
                 }
                 (None, Some(path)) => {

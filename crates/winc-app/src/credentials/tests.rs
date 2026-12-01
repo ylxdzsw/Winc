@@ -82,3 +82,18 @@ fn ssh_passwords_are_kept_apart_from_git_credentials() {
     forget(name, None);
     assert!(!save_ssh("bad.credentials.test", "me\n@bad", "s3cret"));
 }
+
+#[test]
+fn replacing_and_removing_a_connector_token_leaves_ssh_credentials_alone() {
+    let gateway = winc_connector::GATEWAY;
+    let first = credential("one").password;
+    let next = credential("two").password;
+    assert!(save_ssh(gateway, "name", &first));
+    assert!(save_connector_token(&first));
+    assert!(save_connector_token(&next));
+    assert!(connector_token().is_ok_and(|token| token == next));
+    assert!(forget_connector_token());
+    assert!(connector_token().is_err());
+    assert!(find_ssh(gateway).is_some_and(|c| c.password == first));
+    forget_ssh(gateway);
+}

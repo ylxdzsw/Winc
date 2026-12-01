@@ -3,6 +3,29 @@
 use super::*;
 
 #[test]
+fn connector_names_are_distinct_from_ssh_hosts() {
+    for name in ["-Dev_9", "22", &"x".repeat(64)] {
+        let target = Target::connector(name).unwrap();
+        assert_eq!(target.connector_name(), Some(name));
+        assert_eq!(Target::from_id(target.as_str()), Some(target.clone()));
+        assert!(Target::new(target.as_str()).is_none());
+        assert_ne!(Some(target), Target::new(name));
+    }
+    for name in [
+        "",
+        "a.b",
+        "a/b",
+        "u@h",
+        "h:22",
+        "a+b",
+        "名",
+        &"x".repeat(65),
+    ] {
+        assert!(Target::connector(name).is_none(), "{name}");
+    }
+}
+
+#[test]
 fn hosts_aliases_and_users_are_accepted() {
     for text in ["devbox", "build-01.example.com", "alice@10.0.0.8", "a_b"] {
         assert_eq!(Target::new(text).unwrap().as_str(), text);

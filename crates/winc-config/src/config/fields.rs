@@ -1029,7 +1029,7 @@ fn read_local_folders(
 fn remote_folder_key(key: &str) -> Option<String> {
     let key = key.trim();
     let at = key.find(":/")?;
-    let target = winc_backend::Target::new(&key[..at])?;
+    let target = winc_backend::Target::from_id(&key[..at])?;
     let mut segments: Vec<&str> = Vec::new();
     for segment in key[at + 1..].split('/') {
         match segment {

@@ -1,7 +1,7 @@
 //! 运行在远端主机上的服务进程。
 //!
-//! 由本机的 winc 经 `ssh` 启动，从标准输入读取请求，把应答写到标准输出（见
-//! `winc_backend::remote::serve`）；不监听端口，不写任何文件，标准输入结束时退出。主机可以是
+//! 由 SSH 或 Connector 启动，从标准输入读取请求，把应答写到标准输出（见
+//! `winc_backend::remote::serve`）；不监听端口，标准输入结束时退出。主机可以是
 //! Unix 或 Windows，路径的写法见 `winc_backend::host_path`。以 `watch <目录>` 为参数时监视该
 //! 目录，把变化写到标准输出（见 `winc_watch`）。环境中有 `WINC_ASKPASS_SOCKET` 时作为 `git` 或
 //! `ssh` 的 askpass 程序运行，把提示交给启动那条命令的服务进程，答复写到标准输出。以 `search`

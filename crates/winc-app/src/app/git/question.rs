@@ -61,6 +61,37 @@ const OTHER_CONFIRM_LINES: usize = 8;
 const HOST_KEY_LINES: usize = 1;
 
 impl QuestionView {
+    pub(super) fn connector_token(remove: bool) -> Self {
+        Self {
+            title: if remove {
+                t!("workspace-connector-remove-title")
+            } else {
+                t!("workspace-connector-token-title")
+            }
+            .into(),
+            message: (!remove).then(|| t!("workspace-connector-token-storage").into()),
+            message_lines: usize::from(!remove),
+            values: vec![QuestionValue {
+                label: t!("workspace-connector-gateway"),
+                text: winc_connector::GATEWAY.into(),
+                mono: false,
+            }],
+            inputs: if remove {
+                Vec::new()
+            } else {
+                vec![QuestionInput {
+                    label: t!("workspace-connector-token-label"),
+                    placeholder: "",
+                }]
+            },
+            confirm: if remove {
+                t!("workspace-connector-remove-button")
+            } else {
+                t!("common-save")
+            },
+        }
+    }
+
     /// 返回「转到提交号、分支或标签」对话框的内容：一个输入框。
     pub(super) fn go_to_revision() -> Self {
         Self {

@@ -53,9 +53,9 @@ Winc 读作 /wɪŋk/，同 wink（眨眼）。
 | Git | 并排差异（词级高亮）、在一个标签页中查看全部未提交的更改、按块暂存、按行勾选提交、推送、提交图、逐行追溯 |
 | 项目 | 文件树、快速打开、遵循 `.gitignore` 的项目搜索，可在侧栏或对话框中使用，结果以列表或树形显示 |
 | 终端 | 内置终端，支持拆分窗格和标签页组，自动加载项目内的 Python 虚拟环境；在 `.winc/run.json` 中保存运行配置，或在终端中直接运行当前的 Python、shell 脚本 |
-| 远程 | 实验性的 SSH 远程：在 Linux、macOS 和 Windows 主机的目录中编辑、搜索、格式化、使用 Git 和终端；Windows 上可打开 WSL 发行版中的目录 |
+| 远程 | 通过 SSH 或 Connector 在远端主机上编辑、搜索、格式化和使用 Git；SSH 还支持交互式终端，Windows 上可打开 WSL 发行版中的目录 |
 | 界面 | 十六套内置的浅色和深色主题，支持用 JSON 文件自定义主题，完整的英文和简体中文界面 |
-| 模块 | Git、终端和 SSH 远程均可单独关闭；首次启动时在开始页设置外观、主题、语言和模块 |
+| 模块 | Git、终端和远程工作区均可单独关闭；首次启动时在开始页设置外观、主题、语言和模块 |
 | 更新 | 三个平台都有签名的应用内更新，更新后可在应用内查看更新日志 |
 
 触摸屏上可点按按钮和定位光标、双击选词、滑动滚动、拖动滚动条和分隔条，长按 500 毫秒打开右键菜单。Windows 上的标题栏和窗口边缘也支持触摸操作，吸附效果与鼠标一致。
@@ -92,6 +92,20 @@ curl --proto '=https' --tlsv1.2 -fLO https://winc.si/releases/arch/install-arch.
 ```
 
 便携 ZIP 把设置和状态保存在 `winc.exe` 旁边的 `data` 目录中，没有该目录时保存在用户目录中。
+
+## Connector 工作区（本分支）
+
+通过 Sayuri Connector 可以浏览和编辑在线计算机上的文件，不需要 SSH 或文件系统挂载。桌面端需要本分支的构建，网关和主机端需要支持 **`spawn-v1`**；只有 `/v1/exec` 的旧版不能传输编辑会话。
+
+1. 在存放文件的计算机上，以应当访问这些文件的账号运行支持 `spawn-v1` 的 Connector 主机进程。不需要预装 `winc-server` 或 `sshd`。Winc 通过主机的 shell（Linux/macOS 使用 `sh`，Windows 使用 PowerShell）识别目标架构，按需上传匹配的服务程序，随后通过同一连接启动服务。
+2. 在笔记本上启用远程模块，在远程主机选择面板中选择 **Connector**，输入 `https://connector.ylxdzsw.com` 的控制端令牌，而不是计算机注册令牌。Windows 上令牌保存在凭据管理器中。控制端令牌可以在连接的计算机上执行命令。
+3. 选择计算机，再选择目录。设置凭据后也可运行 `winc connector://contabo/home/me/project` 直接打开目录。
+
+在 Linux 上，Connector 和 SSH 都将服务程序缓存到 `$XDG_CACHE_HOME/winc/server/<摘要>/`；变量未设置、为空或为相对路径时使用 `~/.cache/winc/server/<摘要>/`。缓存目录必须允许执行文件。旧的 `~/.winc-server` 不会被清理。macOS 和 Windows 的缓存位置不变。
+
+从源码构建时，`cargo build --locked --release -p winc` 只构建桌面端。用 `cargo xtask server` 构建目标主机的服务程序（例如 Linux x64 用 `cargo xtask server x86_64-unknown-linux-musl`），再将**笔记本**上的 `WINC_SERVER_DIR` 指向 `target/remote-server`，或将 `winc-server-<系统>-<架构>` 文件放在 `winc.exe` 旁边。正式发布包已包含这些文件。
+
+Connector 不提供交互式远程终端。断线后沿用 Winc 的重连流程，不重放已发送的操作。保存时断线，请先检查目标文件再重试：写入可能已完成，只是应答未送达。
 
 ## 命令行
 
@@ -138,7 +152,8 @@ cargo xtask bench                   # 测启动、内存、滚动，对照性能
 | `winc-editor` | 文档、文件树、查找、Git、格式化等编辑器逻辑 |
 | `winc-vim` | Vim 模式的无界面部分：按键记法、命令表、命令的解析与求值 |
 | `winc-backend` | 文件系统的访问入口，区分本机路径与远端主机上的路径 |
-| `winc-server` | 运行在远端主机上的服务进程，经 SSH 为本机执行文件操作 |
+| `winc-connector` | Connector 计算机发现及远端进程标准输入输出的 HTTPS/WebSocket 传输 |
+| `winc-server` | 运行在文件所在机器上，经标准输入输出处理请求的服务进程 |
 | `winc-watch` | 在文件所在的机器上监视目录（WSL 发行版内、远端主机上） |
 | `winc-preview` | 图片、SVG、Markdown、PDF、Word 文档、表格预览 |
 | `winc-typeset` | Markdown 预览的排版 |

@@ -12,7 +12,7 @@
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -658,10 +658,34 @@ fn deployment(dir: &str, digest: &str) -> remote::Deploy {
 
 /// 在本机直接运行引导命令，不经过 `ssh`。
 fn bootstrap(deploy: &remote::Deploy) -> Command {
-    let words = deploy.command().unwrap();
+    let words = deploy.stream_command(remote::Host::Unix).unwrap();
     let mut command = Command::new(&words[0]);
     command.args(&words[1..]);
     command
+}
+
+/// 模拟传输层：它启动并回收远端命令，只把 stdio 交给部署代码。
+fn stream(
+    command: &mut Command,
+    deploy: &remote::Deploy,
+) -> (Result<(), remote::ConnectError>, Vec<remote::Stage>) {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stages = std::cell::RefCell::new(Vec::new());
+    let result = Connection::deploy_over(
+        child.stdout.take().unwrap(),
+        child.stdin.take().unwrap(),
+        deploy,
+        remote::Host::Unix,
+        &remote::Abort::default(),
+        &|stage| stages.borrow_mut().push(stage),
+    )
+    .map(Connection::close);
+    assert!(child.wait().unwrap().success() || result.is_err());
+    (result, stages.into_inner())
 }
 
 #[test]
@@ -701,11 +725,10 @@ fn the_server_is_uploaded_once_and_started_from_the_upload_directory() {
     // 第二次连接：程序已在，不再上传。这里给出的内容长度相同但不是程序，若被上传则无法启动。
     let mut reused = deploy.clone();
     reused.programs[0].content = vec![0; deploy.programs[0].content.len()];
-    let connection =
-        Connection::deploy(bootstrap(&reused), &reused, &remote::Abort::default()).unwrap();
+    let (result, stages) = stream(&mut bootstrap(&reused), &reused);
+    result.unwrap();
+    assert_eq!(stages, [remote::Stage::Starting]);
     assert!(std::fs::read(&installed).unwrap() == deploy.programs[0].content);
-    // 等服务进程退出：它还在运行时程序文件不能改写。
-    connection.close();
     // 已有的程序残缺（字节数不符）：重新上传后仍然启动。
     std::fs::write(&installed, "damaged").unwrap();
     std::fs::set_permissions(&installed, PermissionsExt::from_mode(0o700)).unwrap();
@@ -719,12 +742,68 @@ fn the_server_is_uploaded_once_and_started_from_the_upload_directory() {
     assert_eq!(left, ["0af3", "bbbb", "notes", "readme"]);
     assert!(home.join("bbbb/winc-server").is_file() && home.join("notes/winc-server").is_file());
 
+    // 新版本传到一半时 stdin 结束：head -c 也可能正常退出，必须按实际收到的字节数决定。
+    let mut update = deploy.clone();
+    update.programs[0].digest = "cafe".into();
+    let mut cut = Command::new("sh");
+    cut.args([
+        "-c",
+        r#"IFS= read -r script; { printf '%s\n' "$script"; head -c 8192; } | "$@""#,
+        "sh",
+    ])
+    .args(update.stream_command(remote::Host::Unix).unwrap());
+    let (result, stages) = stream(&mut cut, &update);
+    assert!(result.is_err());
+    assert_eq!(stages, [remote::Stage::Uploading]);
+    assert_eq!(std::fs::read_dir(home.join("cafe")).unwrap().count(), 0);
+    assert!(std::fs::read(&installed).unwrap() == deploy.programs[0].content);
+
+    let (result, stages) = stream(&mut bootstrap(&update), &update);
+    result.unwrap();
+    assert_eq!(stages, [remote::Stage::Uploading, remote::Stage::Starting]);
+    assert!(!installed.exists());
+    assert!(std::fs::read(home.join("cafe/winc-server")).unwrap() == update.programs[0].content);
+
     // 以 `~/` 开头的上传目录相对于主目录。
     let relative = deployment("~/servers", "0af3");
     let mut command = bootstrap(&relative);
     command.env("HOME", &dir);
     drop(Connection::deploy(command, &relative, &remote::Abort::default()).unwrap());
     assert!(dir.join("servers/0af3/winc-server").is_file());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_linux_default_uses_only_an_absolute_remote_xdg_cache_home() {
+    let dir = scratch("deploy-xdg");
+    let deploy = deployment("", "ba");
+    let custom = dir.join("custom cache");
+    for (name, xdg) in [
+        ("absolute", Some(custom.as_path())),
+        ("relative", Some(Path::new("relative/cache"))),
+        ("empty", Some(Path::new(""))),
+        ("unset", None),
+    ] {
+        let home = dir.join(name);
+        let legacy = home.join(".winc-server/aa");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("winc-server"), "previous cache").unwrap();
+        let mut command = bootstrap(&deploy);
+        command
+            .current_dir(&home)
+            .env("HOME", &home)
+            .env_remove("XDG_CACHE_HOME");
+        if let Some(xdg) = xdg {
+            command.env("XDG_CACHE_HOME", xdg);
+        }
+        stream(&mut command, &deploy).0.unwrap();
+        let cache = xdg
+            .filter(|p| p.is_absolute())
+            .map_or_else(|| home.join(".cache"), Path::to_owned);
+        assert!(cache.join("winc/server/ba/winc-server").is_file());
+        assert!(legacy.join("winc-server").is_file());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -734,8 +813,9 @@ fn a_connection_that_cannot_start_the_server_reports_why() {
     // 远端的系统没有对应的程序：报告远端的系统名，不上传任何内容。
     let mut other = deployment(dir.join("other").to_str().unwrap(), "0af3");
     other.programs[0].system = "Plan9-mips".to_owned();
-    let error =
-        Connection::deploy(bootstrap(&other), &other, &remote::Abort::default()).unwrap_err();
+    let (result, stages) = stream(&mut bootstrap(&other), &other);
+    assert!(stages.is_empty());
+    let error = result.unwrap_err();
     assert!(
         matches!(&error, remote::ConnectError::Unsupported(found) if *found == system()),
         "{error}"

@@ -132,6 +132,16 @@ impl App {
     /// 终端标签在握手以后、知道面板尺寸时再建
     /// （[`App::sync_terminal`]）。
     pub(super) fn start_terminal(&mut self) {
+        // 恢复的工作目录可能是原生路径（甚至为空）；不能据此退回本机 shell。
+        if self.editor.root().is_some_and(connector_dir) {
+            let message = t!("terminal-connector-unsupported");
+            self.terminal.clear_wanted();
+            self.terminal.run_queue.clear();
+            self.terminal.pending_input = None;
+            self.terminal.error = Some(message.into());
+            self.flash(message);
+            return;
+        }
         self.detect_terminal_shells();
         if self.terminal.client.is_some() {
             return;
@@ -581,6 +591,7 @@ impl App {
         let client = &owned;
         // 在编辑区新建的终端：先建在面板的栏里，客户端放回后移到编辑区。
         let mut to_editor = Vec::new();
+        let mut refused_connector = false;
         if let Some((cwd, shell, integration, python)) = spawn.filter(|_| t.error.is_none()) {
             let names = std::mem::take(&mut t.want_names);
             let shells = std::mem::take(&mut t.want_shells);
@@ -624,7 +635,12 @@ impl App {
                     .copied()
                     .flatten()
                     .map_or(size, |(_, size)| size);
-                let launch = launch(shell, dir.clone(), cfg!(windows), integrated);
+                let Some(launch) = launch(shell, dir.clone(), cfg!(windows), integrated) else {
+                    // 混合工作区恢复现场时只跳过 Connector 标签，不向别的 shell 转发输入。
+                    refused_connector = true;
+                    t.pending_input = None;
+                    continue;
+                };
                 client.send(&ToHelper::Spawn {
                     tab: id,
                     program: launch.program,
@@ -722,6 +738,9 @@ impl App {
             }
         }
         t.client = Some(owned);
+        if refused_connector {
+            self.flash(t!("terminal-connector-unsupported"));
+        }
         for (id, drop) in to_editor {
             self.move_terminal_tab_to_editor(id, drop);
         }
@@ -1147,6 +1166,11 @@ pub(super) fn default_shell_applies(dir: &[u8], windows: bool) -> bool {
     !winc_backend::is_remote(&dir) && !in_distro
 }
 
+/// Connector 没有交互式终端，是否应拒绝这个目录的终端操作。
+pub(super) fn connector_dir(dir: &std::path::Path) -> bool {
+    winc_backend::locate(dir).is_some_and(|at| at.target.connector_name().is_some())
+}
+
 /// 把 shell 报告的工作目录 `path` 转换为编辑器使用的路径（见 [`reported_path`]）；不采用时返回
 /// `None`。重启标签和恢复现场都使用该目录。
 fn local_cwd(root: Option<&std::path::Path>, path: Vec<u8>) -> Option<Vec<u8>> {
@@ -1240,20 +1264,29 @@ pub(super) fn launch(
     cwd: Vec<u8>,
     windows: bool,
     integration: Integration,
-) -> Launch {
+) -> Option<Launch> {
     if let Some(at) = winc_backend::locate(&bytes_path(&cwd)) {
         use winc_backend::remote::{Host, Shell};
+        if at.target.connector_name().is_some() {
+            return None;
+        }
         // 登录 shell 是 cmd 或 PowerShell 的 Windows 主机：`shell` 是检测到的整条启动命令。
         let host = winc_backend::remote::host(&at.target);
         if let Some(Host::Windows(login @ (Shell::Cmd | Shell::PowerShell))) = host {
-            return windows_launch(&at, login, shell);
+            return Some(windows_launch(&at, login, shell));
         }
         let ready = crate::app::remote::shell_ready(&at.target);
         // 只接受那台主机上的绝对路径（由调用方按检测到的 shell 确认）；本机的命令不适用。
         let shell = shell
             .and_then(super::shells::program_path)
             .filter(|path| path.starts_with('/'));
-        return remote_launch(&at, integration, ready, shell.as_deref(), host);
+        return Some(remote_launch(
+            &at,
+            integration,
+            ready,
+            shell.as_deref(),
+            host,
+        ));
     }
     // Windows 上 `/` 开头的目录来自 WSL 中的 shell，不是 Windows 程序可用的工作目录。
     let cwd = if windows && cwd.first() == Some(&b'/') {
@@ -1266,32 +1299,32 @@ pub(super) fn launch(
         .unwrap_or_default()
         .into_iter();
     if let Some(program) = words.next() {
-        return Launch {
+        return Some(Launch {
             program: Some(program.into_bytes()),
             args: words.map(String::into_bytes).collect(),
             login: !windows,
             cwd,
-        };
+        });
     }
     let dir = String::from_utf8_lossy(&cwd);
     let place = windows
         .then(|| winc_editor::wsl::locate(std::path::Path::new(dir.as_ref())))
         .flatten();
     let Some(place) = place else {
-        return Launch {
+        return Some(Launch {
             program: None,
             args: Vec::new(),
             login: true,
             cwd,
-        };
+        });
     };
     let args = ["-d", place.distro.as_str(), "--cd", place.path.as_str()];
-    Launch {
+    Some(Launch {
         program: Some(b"wsl.exe".to_vec()),
         args: args.iter().map(|arg| arg.as_bytes().to_vec()).collect(),
         login: false,
         cwd: Vec::new(),
-    }
+    })
 }
 
 /// 返回在远端主机上的目录 `at` 新建终端时的启动方式：在本机的终端里运行 `ssh`，登录后进入该目录并换

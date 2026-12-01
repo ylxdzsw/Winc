@@ -239,11 +239,13 @@ fn remote_folders_round_trip_with_their_host() {
     let dir = scratch("remote");
     let file = dir.join("ops.winc-project");
     let devbox = winc_backend::Target::new("deploy@devbox:2222").unwrap();
+    let connector = winc_backend::Target::connector("devbox").unwrap();
     let (app, logs) = (
         winc_backend::virtual_path(&devbox, b"/srv/app"),
         winc_backend::virtual_path(&devbox, b"/var/log"),
     );
-    assert!(write_project(&file, &[app.clone(), logs.clone()]).unwrap());
+    let other = winc_backend::virtual_path(&connector, b"/srv/app");
+    assert!(write_project(&file, &[app.clone(), logs.clone(), other.clone()]).unwrap());
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
         text.contains("{ \"host\": \"deploy@devbox:2222\", \"path\": \"/srv/app\" }"),
@@ -254,7 +256,7 @@ fn remote_folders_round_trip_with_their_host() {
         .into_iter()
         .map(|f| f.path)
         .collect();
-    assert_eq!(paths, [app, logs]);
+    assert_eq!(paths, [app, logs, other]);
     assert_eq!(
         parse_project(
             r#"{ "folders": [ { "host": "bad host", "path": "/x" } ] }"#,

@@ -229,8 +229,13 @@ impl Workspace {
                 Some(place) => in_distro(&name, &place),
                 None => name,
             },
-            Some(at) if at.path == b"/" => format!("/ [SSH: {}]", at.target.as_str()),
-            Some(at) => format!("{name} [SSH: {}]", at.target.as_str()),
+            Some(at) => {
+                let name = if at.path == b"/" { "/" } else { &name };
+                match at.target.connector_name() {
+                    Some(machine) => format!("{name} [Connector: {machine}]"),
+                    None => format!("{name} [SSH: {}]", at.target.as_str()),
+                }
+            }
         };
 
         let mut workspace = Workspace {

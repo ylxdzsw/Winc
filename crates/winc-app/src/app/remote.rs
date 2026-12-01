@@ -1,4 +1,4 @@
-//! 远程模块：经 `ssh` 连接其他主机，并把其上的目录作为工作区打开。
+//! 远程模块：经 SSH 或 Connector 连接其他主机，并把其上的目录作为工作区打开。
 //!
 //! 连接在后台线程上建立：启动系统的 `ssh`，在远端按需上传并启动服务进程（见
 //! [`winc_backend::remote::Deploy`]），再取得目录在远端的真实路径。`ssh` 需要用户输入口令或
@@ -33,6 +33,7 @@ use crate::app::workspace::project::{
 };
 use crate::app::{App, TextField, UserEvent};
 use crate::askpass::{Listener, Question};
+pub(crate) use crate::credentials::connector_token;
 use crate::layout::DialogPart;
 
 #[cfg(test)]
@@ -476,6 +477,7 @@ type Notify = Arc<dyn Fn(Signal) + Send + Sync>;
 /// 状况变化时调用 `notify`。
 fn connect(
     target: &Target,
+    known_system: Option<&str>,
     listener: Option<&Listener>,
     notify: Option<&Notify>,
     abort: &remote::Abort,
@@ -488,6 +490,87 @@ fn connect(
     if deploy.programs.is_empty() {
         return Err(t!("workspace-remote-no-server").to_owned());
     }
+    let connector = target.connector_name();
+    let connection = match connector {
+        Some(name) => connect_connector(name, known_system, &deploy, abort, report)?,
+        None => connect_ssh(target, &deploy, listener, abort, report)?,
+    };
+    if let Some(notify) = notify.cloned() {
+        let stalled = Arc::clone(&notify);
+        connection.on_close(move || notify(Signal::Ended));
+        connection.on_stall(move || stalled(Signal::Health));
+    }
+    remote::register(target.clone(), connection);
+    if connector.is_none() {
+        // 仅 SSH 终端需要登录 shell 集成脚本。
+        let done = notify.cloned().map(|notify| {
+            let done: Box<dyn Fn() + Send> = Box::new(move || notify(Signal::Shells));
+            done
+        });
+        let setup = Setup::begin(target, done);
+        std::thread::spawn(move || setup.run());
+    }
+    Ok(())
+}
+
+fn deployment_error(error: ConnectError) -> String {
+    match error {
+        ConnectError::Unsupported(system) => {
+            t!("workspace-remote-unsupported-system", system = system)
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Discovery selects only the shell. The bootstrap on the target selects the binary,
+/// checks the cache, and continues as the server on this same pair of streams.
+fn connect_connector(
+    name: &str,
+    known_system: Option<&str>,
+    deploy: &Deploy,
+    abort: &remote::Abort,
+    report: &dyn Fn(Stage),
+) -> Result<Connection, String> {
+    let token = connector_token()?;
+    let system = match known_system {
+        Some(system) => system.to_owned(),
+        None => {
+            // CLI, recents and reconnect do not go through the machine picker.
+            let machine = winc_connector::clients(&token)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|machine| machine.name == name)
+                .ok_or_else(|| t!("workspace-connector-offline", host = name))?;
+            if !machine.spawn {
+                return Err(t!("workspace-connector-update-agent").to_owned());
+            }
+            machine.system
+        }
+    };
+    let host = match system.as_str() {
+        "windows" => remote::Host::Windows(remote::Shell::PowerShell),
+        "linux" | "macos" => remote::Host::Unix,
+        _ => return Err(deployment_error(ConnectError::Unsupported(system))),
+    };
+    let command = deploy.stream_command(host).map_err(|e| e.to_string())?;
+    let cancel = abort.clone();
+    let session = winc_connector::spawn(&token, name, &command, move || cancel.is_aborted())
+        .map_err(|e| e.to_string())?;
+    if session.system != system {
+        return Err(t!("workspace-connector-host-changed", host = name));
+    }
+    Connection::deploy_over(session.input, session.output, deploy, host, abort, report)
+        .map_err(deployment_error)
+}
+
+/// SSH 的凭据和登录 shell 探测不用于 Connector。
+fn connect_ssh(
+    target: &Target,
+    deploy: &Deploy,
+    listener: Option<&Listener>,
+    abort: &remote::Abort,
+    report: &dyn Fn(Stage),
+) -> Result<Connection, String> {
     let askpass = listener.and_then(Listener::askpass);
     // 探测间隔和连接时限只在用户没有为该主机设置时添加，不覆盖用户的设置。
     let options = remote::Ssh {
@@ -504,12 +587,6 @@ fn connect(
         }
         command
     };
-    let describe = |error: ConnectError| match error {
-        ConnectError::Unsupported(system) => {
-            t!("workspace-remote-unsupported-system", system = system)
-        }
-        other => other.to_string(),
-    };
     // 已知是登录 shell 为 cmd 或 PowerShell 的 Windows 主机时直接用那里的命令，不再先探测一次。
     let known = windows_shell(target);
     let deployed = match known {
@@ -518,37 +595,23 @@ fn connect(
             let command = deploy
                 .ssh_command(target, options)
                 .map_err(|e| e.to_string())?;
-            Connection::deploy_reporting(prepare(command), &deploy, abort, report)
+            Connection::deploy_reporting(prepare(command), deploy, abort, report)
         }
     };
-    let connection = match deployed {
+    match deployed {
         Err(ConnectError::Windows(shell)) => {
             let command = deploy
                 .windows_ssh_command(target, options)
                 .map_err(|e| e.to_string())?;
             let connection =
-                Connection::deploy_windows(prepare(command), &deploy, shell, abort, report);
+                Connection::deploy_windows(prepare(command), deploy, shell, abort, report);
             if connection.is_ok() {
                 remember_windows(target, shell);
             }
-            connection.map_err(describe)?
+            connection.map_err(deployment_error)
         }
-        other => other.map_err(describe)?,
-    };
-    if let Some(notify) = notify.cloned() {
-        let stalled = Arc::clone(&notify);
-        connection.on_close(move || notify(Signal::Ended));
-        connection.on_stall(move || stalled(Signal::Health));
+        other => other.map_err(deployment_error),
     }
-    remote::register(target.clone(), connection);
-    // 在另一个线程上写集成脚本，不阻塞打开目录；那台主机上的终端在结束后启动。
-    let done = notify.cloned().map(|notify| {
-        let done: Box<dyn Fn() + Send> = Box::new(move || notify(Signal::Shells));
-        done
-    });
-    let setup = Setup::begin(target, done);
-    std::thread::spawn(move || setup.run());
-    Ok(())
 }
 
 /// 返回 `folder` 在 `target` 上的真实路径所对应的虚拟路径；不存在时给出最近一级上级目录，
@@ -637,10 +700,8 @@ fn turn(target: &Target) -> Arc<Mutex<()>> {
 fn open(
     target: &Target,
     folder: &str,
-    listener: Option<&Listener>,
-    notify: Option<&Notify>,
     abort: &remote::Abort,
-    report: &dyn Fn(Stage),
+    connect: impl FnOnce() -> Result<(), String>,
 ) -> Outcome {
     let turn = turn(target);
     let _held = loop {
@@ -653,19 +714,16 @@ fn open(
             Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(TURN_POLL),
         }
     };
-    let existing = remote::is_connected(target);
-    if !existing {
-        connect(target, listener, notify, abort, report)?;
-    }
-    match resolve(target, folder, abort) {
-        Ok(outcome) => outcome,
-        // 沿用的连接已经中断：重新连接一次。用户取消之后不再连接。
-        Err(_) if existing && !abort.is_aborted() => {
-            connect(target, listener, notify, abort, report)?;
-            resolve(target, folder, abort).map_err(|e| e.to_string())?
+    if remote::is_connected(target) {
+        match resolve(target, folder, abort) {
+            Ok(outcome) => return outcome,
+            Err(error) if abort.is_aborted() => return Err(error.to_string()),
+            // 沿用的连接已经中断：重新连接一次。
+            Err(_) => {}
         }
-        Err(error) => Err(error.to_string()),
     }
+    connect()?;
+    resolve(target, folder, abort).map_err(|e| e.to_string())?
 }
 
 impl App {
@@ -676,6 +734,11 @@ impl App {
 
     /// 连接主机 `host`（项目名菜单中列出的主机），连接后在面板中浏览其上的目录。
     pub(in crate::app) fn browse_remote_host(&mut self, host: &str) {
+        if let Some(target) =
+            Target::from_id(host).filter(|target| target.connector_name().is_some())
+        {
+            return self.remote_open(target, String::new(), After::Browse);
+        }
         self.open_connect_dialog(host, "", true);
     }
 
@@ -895,6 +958,16 @@ impl App {
     /// 在后台连接 `target`（已有连接时沿用）并取得其上目录 `folder` 的真实路径（空表示主目录），
     /// 完成后按 `after` 打开它或从它开始浏览；同时只进行一次连接。
     fn remote_open(&mut self, target: Target, folder: String, after: After) {
+        self.remote_open_on(target, folder, after, None);
+    }
+
+    fn remote_open_on(
+        &mut self,
+        target: Target,
+        folder: String,
+        after: After,
+        system: Option<String>,
+    ) {
         // 提示留在右上角并带「取消」：登录可能在等待网络，没有时限。
         if let Some(busy) = &self.remote.connecting {
             let message = t!("workspace-remote-connecting", host = busy.as_str());
@@ -914,7 +987,10 @@ impl App {
         let quiet = after == After::Restore;
         // 用户自己发起的连接解除「不再自动重试」。
         self.remote.paused &= quiet;
-        remote::set_identity(&target, self.state.remote_key(target.as_str()));
+        let ssh = target.connector_name().is_none();
+        if ssh {
+            remote::set_identity(&target, self.state.remote_key(target.as_str()));
+        }
         let stage = Arc::clone(&self.remote.stage);
         *stage.lock().unwrap_or_else(PoisonError::into_inner) = None;
         let abort = remote::Abort::default();
@@ -923,7 +999,7 @@ impl App {
         self.remote.after = after;
         self.remote.declined = false;
         self.remote.password = None;
-        let allowed = self.config.remote_remember_passwords == Some(true);
+        let allowed = ssh && self.config.remote_remember_passwords == Some(true);
         let slot = Arc::clone(&self.remote.outcome);
         let wake = self.link.proxy.clone();
         let staged = wake.clone();
@@ -943,7 +1019,7 @@ impl App {
             });
             let passwords = passwords::Passwords::new(target.as_str(), allowed);
             let listener = match wake {
-                Some(proxy) if !quiet => Listener::bind(false, move |question| {
+                Some(proxy) if ssh && !quiet => Listener::bind(false, move |question| {
                     if let Some(question) = passwords.screen(question) {
                         let _ = questions.send(question);
                         let _ = proxy.send_event(UserEvent::RemoteQuestion);
@@ -962,7 +1038,16 @@ impl App {
                 }
             };
             let (listener, notify) = (listener.as_ref(), notify.as_ref());
-            let outcome = open(&target, &folder, listener, notify, &abort, &report);
+            let outcome = open(&target, &folder, &abort, || {
+                connect(
+                    &target,
+                    system.as_deref(),
+                    listener,
+                    notify,
+                    &abort,
+                    &report,
+                )
+            });
             *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(outcome);
         });
     }
@@ -1386,30 +1471,18 @@ Host -oProxyCommand=x a;b
     #[ignore = "需要一台可以免输入登录的主机"]
     fn over_ssh() {
         let target = Target::new(&std::env::var("WINC_TEST_SSH_TARGET").unwrap()).unwrap();
-        let home = open(&target, "~", None, None, &remote::Abort::default(), &|_| {})
-            .unwrap()
-            .into_folder();
+        let open_folder = |folder: &str| {
+            let abort = remote::Abort::default();
+            open(&target, folder, &abort, || {
+                connect(&target, None, None, None, &abort, &|_| {})
+            })
+        };
+        let home = open_folder("~").unwrap().into_folder();
         assert!(winc_backend::fs::is_dir(&home), "{}", home.display());
-        let sub = open(
-            &target,
-            ".ssh",
-            None,
-            None,
-            &remote::Abort::default(),
-            &|_| {},
-        )
-        .unwrap()
-        .into_folder();
+        let sub = open_folder(".ssh").unwrap().into_folder();
         assert_eq!(sub, home.join(".ssh"));
         // 不存在的目录：给出主目录和仍然存在的最近一级上级目录。
-        let missing = open(
-            &target,
-            "/winc/no/such/folder",
-            None,
-            None,
-            &remote::Abort::default(),
-            &|_| {},
-        );
+        let missing = open_folder("/winc/no/such/folder");
         let Ok(Reached::Missing {
             wanted,
             home: found,
@@ -1427,14 +1500,7 @@ Host -oProxyCommand=x a;b
         let gone = home.join(".ssh/winc-no-such-folder/inner");
         let gone = winc_backend::locate(&gone).unwrap().path;
         let gone = String::from_utf8_lossy(&gone).into_owned();
-        let missing = open(
-            &target,
-            &gone,
-            None,
-            None,
-            &remote::Abort::default(),
-            &|_| {},
-        );
+        let missing = open_folder(&gone);
         assert!(
             matches!(&missing, Ok(Reached::Missing { nearest, .. }) if *nearest == sub),
             "{missing:?}"

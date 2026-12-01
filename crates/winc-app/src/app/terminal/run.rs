@@ -182,7 +182,10 @@ fn run_launch(
     shell: Option<&str>,
     windows: bool,
     mut env: Env,
-) -> (Launch, Env) {
+) -> Option<(Launch, Env)> {
+    if super::connector_dir(root) {
+        return None;
+    }
     let dir = config
         .cwd
         .as_ref()
@@ -190,7 +193,7 @@ fn run_launch(
     let dir = os_bytes(dir.as_os_str());
     // 默认 shell 是本机的命令：目录在 WSL 发行版中时命令在发行版内运行。
     let shell = shell.filter(|_| default_shell_applies(&dir, windows));
-    let mut launch = launch(shell, dir, windows, Integration::Off);
+    let mut launch = launch(shell, dir, windows, Integration::Off)?;
     let kind = launch_kind(&launch, windows);
     let mut line = command_line(config, kind);
     let args: Vec<String> = match kind {
@@ -219,7 +222,7 @@ fn run_launch(
             env.push((key.clone().into_bytes(), value.clone().into_bytes()));
         }
     }
-    (launch, env)
+    Some((launch, env))
 }
 
 /// 记录用户同意运行 `config` 时使用的键：同一个文件中的各配置分别记录。
@@ -448,7 +451,10 @@ impl App {
         // 运行配置不经过交互式 shell 的集成脚本，不涉及 Python 环境的加载。
         let env = environment(self.config.terminal_prompt != Some(false), true);
         let shell = self.config.terminal_shell.as_deref();
-        let (launch, env) = run_launch(&config, &root, shell, cfg!(windows), env);
+        let Some((launch, env)) = run_launch(&config, &root, shell, cfg!(windows), env) else {
+            self.flash(t!("terminal-connector-unsupported"));
+            return;
+        };
         let banner = banner(&config, launch_kind(&launch, cfg!(windows)));
         self.terminal.run_queue.push(RunStart {
             config,
@@ -468,11 +474,7 @@ impl App {
             self.open_terminal_panel();
             // 打开面板时放的默认标签不需要：要建的就是运行配置的标签。
             if empty {
-                self.terminal.want.clear();
-                self.terminal.want_names.clear();
-                self.terminal.want_shells.clear();
-                self.terminal.want_into.clear();
-                self.terminal.want_editor.clear();
+                self.terminal.clear_wanted();
             }
         }
         self.focus = focus;

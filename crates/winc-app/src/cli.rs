@@ -1,7 +1,7 @@
 //! 命令行参数的解析与用法说明，入口是 [`parse`] 与 [`usage`]。
 //!
 //! 不带参数时恢复上次的现场；给出目录或文件时打开它们，多个文件以第一个文件所在的目录作为项目。
-//! 命令行上的 `文件:行[:列]` 跳到指定位置，行号和列号从 1 起。`ssh://主机/路径` 打开远端主机上
+//! 命令行上的 `文件:行[:列]` 跳到指定位置，行号和列号从 1 起。`ssh://主机/路径`、`connector://名称/路径` 打开远端主机上
 //! 的目录和文件（见 [`remote_open`]）。`-w`、`--wait` 在给出的文件的标签
 //! 全部关闭后退出，供 `git` 等程序作为编辑器调用；`-d`、`--diff` 并排比较两个文件；`-` 读取标准
 //! 输入；`-n`、`--new-instance` 不转交正在运行的 winc，由当前进程新建实例。
@@ -136,22 +136,21 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
         }
         // 系统打开 `winc://` 链接时把整个链接作为参数传进来（Windows、Linux）。
         let text = arg.to_string_lossy();
-        let scheme = text.split_once("://").map(|(scheme, _)| scheme);
-        if scheme.is_some_and(|s| s.eq_ignore_ascii_case(LINK_SCHEME)) {
-            let Some(target) = link(&text) else {
-                return Err(t!("cmd-cli-bad-link", link = text.as_ref()).to_owned());
-            };
-            parsed.targets.push(target);
-            continue;
-        }
-        if scheme.is_some_and(|s| s.eq_ignore_ascii_case(SSH_SCHEME)) {
-            let Some(target) = ssh(&text) else {
-                return Err(t!("cmd-cli-bad-ssh", link = text.as_ref()).to_owned());
-            };
-            parsed.targets.push(target);
-            continue;
-        }
-        parsed.targets.push(target(arg));
+        let opened = match text.split_once("://") {
+            Some((s, _)) if s.eq_ignore_ascii_case(LINK_SCHEME) => {
+                link(&text).ok_or_else(|| t!("cmd-cli-bad-link", link = text.as_ref()))?
+            }
+            Some((s, rest)) if s.eq_ignore_ascii_case(SSH_SCHEME) => remote_url(rest, |host| {
+                winc_backend::Target::new(&host.replace("%25", "%"))
+            })
+            .ok_or_else(|| t!("cmd-cli-bad-ssh", link = text.as_ref()))?,
+            Some((s, rest)) if s.eq_ignore_ascii_case(CONNECTOR_SCHEME) => {
+                remote_url(rest, winc_backend::Target::connector)
+                    .ok_or_else(|| t!("cmd-cli-bad-connector", link = text.as_ref()))?
+            }
+            _ => target(arg),
+        };
+        parsed.targets.push(opened);
     }
     if let Some(distro) = &distro {
         let local = parsed.targets.iter_mut();
@@ -269,20 +268,20 @@ fn percent_decode(text: &str) -> Option<String> {
 
 /// 远端主机上的目录和文件的参数前缀，参数为 `ssh://[用户@]主机[:端口]/绝对路径[:行[:列]]`。
 pub const SSH_SCHEME: &str = "ssh";
+const CONNECTOR_SCHEME: &str = "connector";
 
-/// 把 `ssh://[用户@]主机[:端口]/绝对路径[:行[:列]]` 解析为 [`Target`]，路径是该主机的虚拟路径，
+/// 解析 `ssh://` 或 `connector://` 之后的目标与路径，路径是该主机的虚拟路径，
 /// 行号和列号从 1 起。
 ///
 /// 主机按 [`winc_backend::Target`] 校验，可以是 `~/.ssh/config` 中的别名；IPv6 地址写在方括号
 /// 中，`%` 写作 `%25`（RFC 6874）。路径末尾的 `:正整数` 总是作为行号和列号，路径中的 `:` 写作
 /// `%3A`；之后路径按百分号编码解码，查询和片段忽略。不符合时返回 `None`。
-fn ssh(url: &str) -> Option<Target> {
-    let (scheme, rest) = url.split_once("://")?;
-    if !scheme.eq_ignore_ascii_case(SSH_SCHEME) {
-        return None;
-    }
+fn remote_url(
+    rest: &str,
+    host: impl FnOnce(&str) -> Option<winc_backend::Target>,
+) -> Option<Target> {
     let slash = rest.find('/')?;
-    let host = winc_backend::Target::new(&rest[..slash].replace("%25", "%"))?;
+    let host = host(&rest[..slash])?;
     let rest = &rest[slash..];
     let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
     let (path, line, col) = position(rest).unwrap_or((rest, None, None));
@@ -294,7 +293,7 @@ fn ssh(url: &str) -> Option<Target> {
     })
 }
 
-/// 命令行上 `ssh://` 参数要打开的远端项目。
+/// 命令行上远端 URL 指定的项目。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteOpen {
     /// 连接目标。
@@ -305,7 +304,7 @@ pub struct RemoteOpen {
     pub files: Vec<Target>,
 }
 
-/// 返回命令行目标中的远端项目；没有 `ssh://` 参数时返回 `None`。
+/// 返回命令行目标中的远端项目；没有远端目标时返回 `None`。
 ///
 /// 远端路径在连接之前分不出目录和文件，按写法区分：带行号的、位于另一个参数之下的是文件，
 /// 其余的是目录（只有一个）。只给出文件时，第一个文件所在的目录作为项目。
@@ -323,13 +322,13 @@ pub fn remote_open(targets: &[Target]) -> Option<RemoteOpen> {
     })
 }
 
-/// `ssh://` 参数 `target` 是否按文件打开，见 [`remote_open`]。
+/// 远端参数 `target` 是否按文件打开，见 [`remote_open`]。
 fn remote_file(target: &Target, targets: &[Target]) -> bool {
     target.line.is_some()
         || (targets.iter()).any(|t| t.path != target.path && target.path.starts_with(&t.path))
 }
 
-/// 检查 `ssh://` 参数：都指向同一个连接目标，不与本机路径（含 `--diff` 的文件）、`--wait` 和 `-`
+/// 检查远端参数：都指向同一个连接目标，不与本机路径（含 `--diff` 的文件）、`--wait` 和 `-`
 /// 一起使用，其中至多一个是目录。
 fn check_remote(parsed: &Args) -> Result<(), String> {
     let mut remote = parsed.targets.iter().map(|t| winc_backend::locate(&t.path));
@@ -356,14 +355,20 @@ fn check_remote(parsed: &Args) -> Result<(), String> {
     Ok(())
 }
 
-/// 返回把 `target` 交给另一个 winc 进程时的参数：本机的是绝对路径，远端的是 `ssh://` 写法，
+/// 返回把 `target` 交给另一个 winc 进程时的参数：本机的是绝对路径，远端的是对应协议的 URL，
 /// 有行号时加上 `:行[:列]`（从 1 起）。
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub fn argument(target: &Target) -> OsString {
     let mut arg = match winc_backend::locate(&target.path) {
         Some(at) => {
-            let host = at.target.as_str();
-            OsString::from(format!("ssh://{host}{}", percent_encode(&at.path)))
+            let path = percent_encode(&at.path);
+            match at.target.connector_name() {
+                Some(name) => OsString::from(format!("{CONNECTOR_SCHEME}://{name}{path}")),
+                None => {
+                    let host = at.target.as_str().replace('%', "%25");
+                    OsString::from(format!("{SSH_SCHEME}://{host}{path}"))
+                }
+            }
         }
         None => OsString::from(crate::instance::absolute(&target.path)),
     };

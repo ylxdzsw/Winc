@@ -1,4 +1,4 @@
-//! 连接目标：传给 `ssh` 的主机写法。
+//! 连接目标：SSH 主机或 Connector 中的计算机。
 
 use std::borrow::Cow;
 
@@ -8,8 +8,10 @@ mod tests;
 /// 连接目标的最大长度（字节）：虚拟路径的第一段是固定前缀加连接目标，文件名一段最长 255 字节，
 /// 取 200 为前缀留出余量；域名最长 253 字节，超过 200 字节的目标需要在 `~/.ssh/config` 中起别名。
 const MAX_LEN: usize = 200;
+/// SSH 目标不含 `+`，因此保存目标时无需猜测协议。
+const CONNECTOR: &str = "connector+";
 
-/// 连接目标：`ssh` 的主机，可以是 `~/.ssh/config` 中的别名、主机名或 `用户@主机`，其后可以有
+/// 连接目标：Connector 计算机名，或 SSH 主机。后者可以是 `~/.ssh/config` 中的别名、主机名或 `用户@主机`，其后可以有
 /// `:端口`。IPv6 地址写在方括号中，可以带 `%接口名`：`用户@[fe80::1%eth0]:端口`。
 ///
 /// 主机部分只接受字母、数字和 `.`、`_`、`-`、`@`，且不以 `-` 开头（它原样作为 `ssh` 的参数和
@@ -19,7 +21,7 @@ const MAX_LEN: usize = 200;
 pub struct Target(String);
 
 impl Target {
-    /// 校验并创建连接目标；`text` 不符合要求时返回 `None`。
+    /// 校验并创建 SSH 目标；`text` 不符合要求时返回 `None`。
     pub fn new(text: &str) -> Option<Self> {
         let (host, port) = split(text);
         let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@');
@@ -42,6 +44,28 @@ impl Target {
         valid.then(|| Self(text.to_owned()))
     }
 
+    /// 创建固定 Connector 网关中的计算机目标，名称区分大小写。
+    pub fn connector(name: &str) -> Option<Self> {
+        ((1..=64).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+        .then(|| Self(format!("{CONNECTOR}{name}")))
+    }
+
+    /// Connector 计算机的名称；SSH 目标返回 `None`。
+    pub fn connector_name(&self) -> Option<&str> {
+        self.0.strip_prefix(CONNECTOR)
+    }
+
+    /// 还原由 [`Self::as_str`] 保存的连接目标，保留其协议。
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id.strip_prefix(CONNECTOR) {
+            Some(name) => Self::connector(name),
+            None => Self::new(id),
+        }
+    }
+
     /// 由主机 `host`（IPv6 地址可以不带方括号）和端口 `port` 创建连接目标；`port` 为 `None` 时
     /// 用 `ssh` 的默认端口。
     pub fn with_port(host: &str, port: Option<u16>) -> Option<Self> {
@@ -59,12 +83,12 @@ impl Target {
         }
     }
 
-    /// 返回连接目标的文本：主机，以及有端口时其后的 `:端口`。用于显示和虚拟路径。
+    /// 返回区分协议的持久化标识：SSH 的主机与可选端口，或 `connector+名称`。
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// 返回主机部分，可直接作为 `ssh` 的主机参数；IPv6 地址不带方括号。
+    /// SSH 目标的主机参数；IPv6 地址不带方括号。Connector 目标不通过 SSH 访问。
     pub fn host(&self) -> Cow<'_, str> {
         let host = split(&self.0).0;
         if host.contains('[') {

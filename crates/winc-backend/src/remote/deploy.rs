@@ -40,15 +40,18 @@ const SCRIPT: &str = concat!(
     "done; ",
     "if [ -z \"$digest\" ]; then echo \"winc:unsupported $sys\"; exit 0; fi; ",
     "case $dir in ",
-    "\"\") dir=$HOME/.winc-server ;; ",
+    "\"\") case $sys in Linux-*) case $XDG_CACHE_HOME in ",
+    "/*) cache=$XDG_CACHE_HOME ;; *) cache=$HOME/.cache ;; esac; dir=$cache/winc/server ;; ",
+    "*) dir=$HOME/.winc-server ;; esac ;; ",
     "\"~/\"*) dir=$HOME/${dir#\"~/\"} ;; ",
     "esac; ",
     "bin=$dir/$digest/winc-server$x; ",
     "if [ ! -x \"$bin\" ] || [ $(wc -c < \"$bin\") -ne \"$size\" ]; then ",
     "echo \"winc:need $sys\"; umask 077; ",
-    "mkdir -p \"$dir/$digest\" && tmp=$bin.$$ && head -c \"$size\" > \"$tmp\" && ",
-    "[ $(wc -c < \"$tmp\") -eq \"$size\" ] && chmod 700 \"$tmp\" && mv -f \"$tmp\" \"$bin\" || ",
-    "{ rm -f \"$tmp\"; echo \"winc:failed\"; exit 1; }; ",
+    "(mkdir -p \"$dir/$digest\" && tmp=$(mktemp \"$bin.XXXXXX\") || exit 1; ",
+    "trap 'rm -f \"$tmp\"' 0; trap 'exit 1' HUP INT TERM; head -c \"$size\" > \"$tmp\" && ",
+    "[ $(wc -c < \"$tmp\") -eq \"$size\" ] && chmod 700 \"$tmp\" && mv -f \"$tmp\" \"$bin\") || ",
+    "{ echo \"winc:failed\"; exit 1; }; ",
     "fi; ",
     "for old in \"$dir\"/*; do name=${old##*/}; ",
     "rest=$(printf %s \"$name\" | tr -d 0-9a-f); ",
@@ -96,13 +99,43 @@ pub struct Program {
 /// 部署所需的全部内容。
 #[derive(Clone, Debug, Default)]
 pub struct Deploy {
-    /// 远端的上传目录；空表示 `~/.winc-server`，以 `~/` 开头的相对于远端的主目录。
+    /// 远端的上传目录；以 `~/` 开头的相对于远端主目录。空值在 Linux 上表示 XDG 缓存目录下的
+    /// `winc/server`（默认 `~/.cache/winc/server`），其余系统上表示 `~/.winc-server`。
     pub dir: String,
     /// 各个系统上的服务进程。
     pub programs: Vec<Program>,
 }
 
 impl Deploy {
+    /// 在已知系统上直接启动引导进程的 argv，不经过登录 shell。Unix 从标准输入接收脚本，
+    /// Windows 的 PowerShell 从命令行接收脚本，见 [`Connection::deploy_over`]。
+    ///
+    /// # Errors
+    ///
+    /// 同 [`Deploy::command`]。
+    pub fn stream_command(&self, host: Host) -> io::Result<Vec<String>> {
+        let words = self.command()?;
+        if !host.is_windows() {
+            return Ok(words);
+        }
+        let script = self.windows_script();
+        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let mut words = Vec::from(
+            [
+                "powershell",
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-EncodedCommand",
+            ]
+            .map(str::to_owned),
+        );
+        words.push(base64(&utf16));
+        Ok(words)
+    }
+
     /// 返回运行引导脚本的命令（`sh -s -- …`），每个元素是一个参数；脚本经标准输入送达（见
     /// [`Connection::deploy`]）。
     ///
@@ -169,15 +202,9 @@ impl Deploy {
     ///
     /// 同 [`Deploy::command`]。
     pub fn windows_ssh_command(&self, target: &Target, options: Ssh) -> io::Result<Command> {
-        // 与引导脚本相同的检查。
-        self.command()?;
-        let script = self.windows_script();
-        let utf16: Vec<u8> = script.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let words = self.stream_command(Host::Windows(Shell::PowerShell))?;
         let mut command = ssh(target, options);
-        command
-            .args(["powershell", "-NoLogo", "-NoProfile", "-NonInteractive"])
-            .args(["-ExecutionPolicy", "Bypass", "-EncodedCommand"])
-            .arg(base64(&utf16));
+        command.args(words);
         Ok(command)
     }
 
@@ -347,10 +374,12 @@ impl Abort {
         (self.0.lock().unwrap_or_else(PoisonError::into_inner)).aborted
     }
 
-    /// 交出子进程；已被中止（子进程已结束）时返回 `None`。
-    fn take(&self) -> Option<Child> {
-        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        state.child.take().filter(|_| !state.aborted)
+    fn check(&self) -> Result<(), ConnectError> {
+        if self.is_aborted() {
+            Err(ConnectError::Aborted)
+        } else {
+            Ok(())
+        }
     }
 
     /// 结束并回收子进程。
@@ -407,16 +436,33 @@ impl Connection {
         abort: &Abort,
         report: &dyn Fn(Stage),
     ) -> Result<Self, ConnectError> {
-        Self::start(command, deploy, abort, report, Some(shell))
+        Self::start(command, deploy, abort, report, Some(Host::Windows(shell)))
     }
 
-    /// 启动 `command` 并完成引导；`windows` 为 `Some` 时远端是登录 shell 为该种类的 Windows 主机。
+    /// 在已运行 [`Deploy::stream_command`] 的进程的标准输出、输入上部署并建立连接。
+    /// 调用方的传输层应在 `abort` 中止时唤醒阻塞的读写；这里不持有子进程。
+    ///
+    /// # Errors
+    ///
+    /// 见 [`ConnectError`]。
+    pub fn deploy_over(
+        input: impl Read + Send + 'static,
+        output: impl Write + Send + 'static,
+        deploy: &Deploy,
+        host: Host,
+        abort: &Abort,
+        report: &dyn Fn(Stage),
+    ) -> Result<Self, ConnectError> {
+        Self::handshake(input, output, deploy, Some(host), abort, report)
+    }
+
+    /// 启动 `command` 并完成引导；主机未知时先识别登录 shell。
     fn start(
         mut command: Command,
         deploy: &Deploy,
         abort: &Abort,
         report: &dyn Fn(Stage),
-        windows: Option<Shell>,
+        host: Option<Host>,
     ) -> Result<Self, ConnectError> {
         // 自成一个进程组：中止时连同它启动的进程一起结束（见 `abandon`）。
         #[cfg(unix)]
@@ -435,64 +481,49 @@ impl Connection {
             }
             state.child = Some(child);
         }
-        let (Some(input), Some(mut output), Some(errors)) = streams else {
+        let (Some(input), Some(output), Some(errors)) = streams else {
             abort.end();
             return Err(io::Error::other("connection has no standard streams").into());
         };
         let errors = Messages::collect(errors);
-        let mut input = BufReader::new(input);
+        Self::handshake(input, output, deploy, host, abort, report).map_err(|error| {
+            abort.end();
+            if matches!(error, ConnectError::Io(_) | ConnectError::Failed(_)) {
+                let reason = errors.wait();
+                if !reason.is_empty() {
+                    return ConnectError::Failed(reason);
+                }
+            }
+            error
+        })
+    }
 
-        let step = match windows {
-            None => bootstrap(&mut input, &mut output, deploy, report),
-            Some(shell) => read_line(&mut input).and_then(|line| {
-                let step = follow(line, &mut input, &mut output, deploy, report)?;
-                // 脚本报告的是 Windows 的系统名；登录 shell 由调用方给出。
-                Ok(match step {
-                    Step::Ready(_) => Step::Ready(Host::Windows(shell)),
-                    other => other,
-                })
-            }),
-        };
-        let Some(child) = abort.take() else {
-            return Err(ConnectError::Aborted);
-        };
-        let mut child = child;
-        let host = match step {
-            Ok(Step::Ready(host)) => host,
-            Ok(Step::Unsupported(system)) => {
-                abandon(&mut child);
-                return Err(ConnectError::Unsupported(system));
-            }
-            Ok(Step::Windows(shell)) => {
-                abandon(&mut child);
-                return Err(ConnectError::Windows(shell));
-            }
-            // 读写失败也是因为子进程结束了：原因在它的错误输出中。
-            Ok(Step::Ended) | Err(_) => {
-                drop(output);
-                abandon(&mut child);
-                return Err(ConnectError::Failed(errors.wait()));
-            }
-        };
-        // 引导阶段已读入缓冲区的内容属于服务进程的应答，连同缓冲区一起交出。
-        let mut connection = Self::attach(input, output, Some(child));
-        connection.host = host;
-        {
+    fn handshake(
+        input: impl Read + Send + 'static,
+        mut output: impl Write + Send + 'static,
+        deploy: &Deploy,
+        known: Option<Host>,
+        abort: &Abort,
+        report: &dyn Fn(Stage),
+    ) -> Result<Self, ConnectError> {
+        let mut input = BufReader::new(input);
+        let host = bootstrap(&mut input, &mut output, deploy, known, abort, report);
+        let connection = {
             let mut state = abort.0.lock().unwrap_or_else(PoisonError::into_inner);
             if state.aborted {
                 return Err(ConnectError::Aborted);
             }
+            let host = host?;
+            // 引导阶段已读入缓冲区的内容属于服务进程，连同缓冲区一起交出。
+            let mut connection = Self::attach(input, output, state.child.take());
+            connection.host = host;
             state.link = Some(Arc::clone(&connection.link));
-        }
-        match connection.hello() {
-            Ok(()) => Ok(connection),
-            Err(_) if abort.is_aborted() => Err(ConnectError::Aborted),
-            // 服务进程没能启动（例如目录不允许执行）：原因在错误输出中，握手的错误只是结果。
-            Err(error) => Err(match errors.wait() {
-                reason if reason.is_empty() => ConnectError::Io(error),
-                reason => ConnectError::Failed(reason),
-            }),
-        }
+            connection
+        };
+        let hello = connection.hello();
+        abort.check()?;
+        hello?;
+        Ok(connection)
     }
 }
 
@@ -505,83 +536,56 @@ pub enum Stage {
     Starting,
 }
 
-/// 引导阶段的结果。
-enum Step {
-    /// 服务进程即将启动；内容是主机的系统和登录 shell。
-    Ready(Host),
-    /// 远端的系统没有对应的服务进程。
-    Unsupported(String),
-    /// 登录 shell 是 cmd 或 PowerShell 的 Windows 主机：要改用 [`Deploy::windows_ssh_command`]。
-    Windows(Shell),
-    /// 脚本报告失败，或没有输出就结束了。
-    Ended,
-}
-
-/// 把引导脚本交给远端的 `sh`，读取输出，在脚本要求时上传与远端系统对应的服务进程。
-///
-/// 先认出 [`PROBE`] 的输出：是 cmd 或 PowerShell 时不再等待，那里没有运行脚本的 `sh`。
+/// 已知系统时直接运行对应的引导；只有经 SSH 首次登录才解释 [`PROBE`] 的输出。
 fn bootstrap(
     input: &mut impl BufRead,
     output: &mut impl Write,
     deploy: &Deploy,
+    known: Option<Host>,
+    abort: &Abort,
     report: &dyn Fn(Stage),
-) -> io::Result<Step> {
-    // 远端没有读取（例如登录失败）时写入失败，原因由错误输出说明。
-    let _ = output
-        .write_all(SCRIPT.as_bytes())
-        .and_then(|()| output.write_all(b"\n"))
-        .and_then(|()| output.flush());
-    let mut line = read_line(input)?;
-    if let Some(probe) = line.as_deref().and_then(|line| line.strip_prefix("os=")) {
-        if probe.starts_with("Windows_NT") {
-            return Ok(Step::Windows(Shell::Cmd));
+) -> Result<Host, ConnectError> {
+    abort.check()?;
+    if !known.is_some_and(Host::is_windows) {
+        let written = writeln!(output, "{SCRIPT}").and_then(|()| output.flush());
+        // 登录 shell 是 cmd 时不读脚本，即使写入失败仍需识别它的探测结果。
+        if known.is_some() {
+            written?;
         }
-        line = read_line(input)?;
     }
-    if line.as_deref() == Some("ps") {
-        return Ok(Step::Windows(Shell::PowerShell));
-    }
-    follow(line, input, output, deploy, report)
-}
-
-/// 从脚本输出的 `line` 起读到结束：记下主机的系统，在脚本要求时上传服务进程，直到它报告即将
-/// 启动、系统不受支持或失败。
-fn follow(
-    mut line: Option<String>,
-    input: &mut impl BufRead,
-    output: &mut impl Write,
-    deploy: &Deploy,
-    report: &dyn Fn(Stage),
-) -> io::Result<Step> {
-    let mut host = Host::Unix;
-    loop {
-        let Some(text) = line.as_deref() else {
-            return Ok(Step::Ended);
-        };
-        if let Some(system) = text.strip_prefix("host ") {
-            if system.starts_with("Windows-") {
+    let mut host = known.unwrap_or(Host::Unix);
+    while let Some(text) = read_line(input)? {
+        abort.check()?;
+        if known.is_none()
+            && let Some(probe) = text.strip_prefix("os=")
+        {
+            if probe.starts_with("Windows_NT") {
+                return Err(ConnectError::Windows(Shell::Cmd));
+            }
+        } else if known.is_none() && text == "ps" {
+            return Err(ConnectError::Windows(Shell::PowerShell));
+        } else if let Some(system) = text.strip_prefix("host ") {
+            if known.is_none() && system.starts_with("Windows-") {
                 host = Host::Windows(Shell::Posix);
             }
         } else if let Some(system) = text.strip_prefix("need ") {
-            // 脚本只会要求它在参数中找到的系统。
             let Some(program) = deploy.programs.iter().find(|p| p.system == system) else {
-                return Ok(Step::Ended);
+                break;
             };
             report(Stage::Uploading);
-            // 脚本中途失败时不再读取，写入随之失败；原因由接下来的一行或错误输出说明。
-            let _ = output
-                .write_all(&program.content)
-                .and_then(|()| output.flush());
+            abort.check()?;
+            output.write_all(&program.content)?;
+            output.flush()?;
         } else if text == "ready" {
             report(Stage::Starting);
-            return Ok(Step::Ready(host));
+            return Ok(host);
         } else if let Some(system) = text.strip_prefix("unsupported ") {
-            return Ok(Step::Unsupported(system.to_owned()));
+            return Err(ConnectError::Unsupported(system.to_owned()));
         } else {
-            return Ok(Step::Ended);
+            break;
         }
-        line = read_line(input)?;
     }
+    Err(ConnectError::Failed(String::new()))
 }
 
 /// 读到脚本输出的下一行，返回去掉前缀后的内容；输出结束，或跳过的内容超过 [`PREAMBLE_MAX`]
@@ -595,7 +599,7 @@ fn read_line(input: &mut impl BufRead) -> io::Result<Option<String>> {
             .by_ref()
             .take(budget as u64)
             .read_until(b'\n', &mut line)?;
-        if read == 0 {
+        if !line.ends_with(b"\n") {
             return Ok(None);
         }
         budget -= read;
@@ -685,7 +689,9 @@ mod tests {
         // 脚本写成一行：`sh` 读完整行才执行，之后上传的程序不会被当作脚本读走。
         assert!(!SCRIPT.contains('\n'));
 
-        let words = deploy("~/it's here", "0af3").command().unwrap();
+        let words = deploy("~/it's here", "0af3")
+            .stream_command(Host::Unix)
+            .unwrap();
         assert_eq!(
             words,
             ["sh", "-s", "--", "~/it's here", "Linux-x86_64", "0af3", "7"]
@@ -715,22 +721,32 @@ mod tests {
         let deploy = deploy("", "0af3");
         let run = |output: &[u8]| {
             let mut sent = Vec::new();
-            let step = bootstrap(&mut &*output, &mut sent, &deploy, &|_| {}).unwrap();
+            let step = bootstrap(
+                &mut &*output,
+                &mut sent,
+                &deploy,
+                None,
+                &Abort::default(),
+                &|_| {},
+            );
             (step, sent)
         };
         // cmd：`%OS%` 被展开，整行（连同后面的 `sh …`）都是 `echo` 的输出。
         let (step, _) = run(b"winc:os=Windows_NT winc:ps; sh -s -- '' 'Linux-x86_64'\r\n");
-        assert!(matches!(step, Step::Windows(Shell::Cmd)));
+        assert!(matches!(step, Err(ConnectError::Windows(Shell::Cmd))));
         // PowerShell：两个参数各一行。
         let (step, _) = run(b"winc:os=%OS%\r\nwinc:ps\r\n");
-        assert!(matches!(step, Step::Windows(Shell::PowerShell)));
+        assert!(matches!(
+            step,
+            Err(ConnectError::Windows(Shell::PowerShell))
+        ));
         // POSIX shell：原样输出一行，接着是脚本的输出；脚本先经标准输入送出。
         let (step, sent) = run(b"winc:os=%OS% winc:ps\nwinc:host Linux-x86_64\nwinc:ready\n");
-        assert!(matches!(step, Step::Ready(Host::Unix)));
+        assert!(matches!(step, Ok(Host::Unix)));
         assert_eq!(sent, [SCRIPT.as_bytes(), b"\n"].concat());
         // Git Bash 等：脚本把系统名归为 Windows，登录 shell 是 POSIX shell。
         let (step, _) = run(b"winc:os=%OS% winc:ps\nwinc:host Windows-x86_64\nwinc:ready\n");
-        assert!(matches!(step, Step::Ready(Host::Windows(Shell::Posix))));
+        assert!(matches!(step, Ok(Host::Windows(Shell::Posix))));
     }
 
     #[test]
@@ -755,6 +771,10 @@ mod tests {
         let target = Target::new("alice@winbox").unwrap();
         let command = deploy.windows_ssh_command(&target, Ssh::default()).unwrap();
         let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+        let host = Host::Windows(Shell::PowerShell);
+        let words = deploy.stream_command(host).unwrap();
+        assert_eq!(words[0], "powershell");
+        assert_eq!(args[args.len() - words.len()..], words);
         let encoded = args.last().unwrap();
         assert_eq!(args[args.len() - 2], "-EncodedCommand");
         // 命令行中只有普通的词：Base64 的字母表在 cmd 和 PowerShell 中都没有特殊含义。
@@ -763,6 +783,19 @@ mod tests {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
         );
+
+        let mut sent = Vec::new();
+        let system = bootstrap(
+            &mut b"winc:host Windows-x86_64\nwinc:need Windows-x86_64\nwinc:ready\n".as_slice(),
+            &mut sent,
+            &deploy,
+            Some(host),
+            &Abort::default(),
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(system, host);
+        assert_eq!(sent, [0; 9]);
     }
 
     #[test]
@@ -799,6 +832,27 @@ mod tests {
         noise.extend_from_slice(b"\nwinc:ready\n");
         assert_eq!(read_line(&mut noise.as_slice()).unwrap(), None);
         assert_eq!(read_line(&mut b"".as_slice()).unwrap(), None);
+        assert_eq!(read_line(&mut b"winc:ready".as_slice()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_stream_upload_can_be_aborted_from_the_progress_callback() {
+        let abort = Abort::default();
+        let mut sent = Vec::new();
+        let error = bootstrap(
+            &mut b"winc:need Linux-x86_64\n".as_slice(),
+            &mut sent,
+            &deploy("", "abc"),
+            Some(Host::Unix),
+            &abort,
+            &|stage| {
+                assert_eq!(stage, Stage::Uploading);
+                abort.abort();
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(error, ConnectError::Aborted));
+        assert_eq!(sent, [SCRIPT.as_bytes(), b"\n"].concat());
     }
 
     #[test]
@@ -807,24 +861,36 @@ mod tests {
         // 送出的内容中去掉开头的引导脚本，只看上传的程序。
         let run = |script: &[u8]| {
             let mut sent = Vec::new();
-            let step = bootstrap(&mut &*script, &mut sent, &deploy, &|_| {}).unwrap();
+            let step = bootstrap(
+                &mut &*script,
+                &mut sent,
+                &deploy,
+                Some(Host::Unix),
+                &Abort::default(),
+                &|_| {},
+            );
             (step, sent.split_off(SCRIPT.len() + 1))
         };
-        assert!(matches!(run(b"winc:ready\n"), (Step::Ready(_), sent) if sent.is_empty()));
+        assert!(matches!(run(b"winc:ready\n"), (Ok(_), sent) if sent.is_empty()));
         assert!(matches!(
             run(b"winc:need Linux-x86_64\nwinc:ready\n"),
-            (Step::Ready(_), sent) if sent == [0; 7]
+            (Ok(_), sent) if sent == [0; 7]
         ));
         assert!(matches!(
             run(b"winc:need Linux-x86_64\nwinc:failed\n"),
-            (Step::Ended, _)
+            (Err(ConnectError::Failed(_)), _)
         ));
         assert!(matches!(
             run(b"winc:unsupported SunOS-sun4v\n"),
-            (Step::Unsupported(system), sent) if system == "SunOS-sun4v" && sent.is_empty()
+            (Err(ConnectError::Unsupported(system)), sent) if system == "SunOS-sun4v" && sent.is_empty()
         ));
-        assert!(matches!(run(b"winc:need Plan9-mips\n"), (Step::Ended, sent) if sent.is_empty()));
-        assert!(matches!(run(b"motd only\n"), (Step::Ended, _)));
+        assert!(
+            matches!(run(b"winc:need Plan9-mips\n"), (Err(ConnectError::Failed(_)), sent) if sent.is_empty())
+        );
+        assert!(matches!(
+            run(b"motd only\n"),
+            (Err(ConnectError::Failed(_)), _)
+        ));
     }
 
     #[test]
@@ -833,7 +899,14 @@ mod tests {
         let stages = |script: &[u8]| {
             let seen = std::cell::RefCell::new(Vec::new());
             let report = |stage| seen.borrow_mut().push(stage);
-            bootstrap(&mut &*script, &mut Vec::new(), &deploy, &report).unwrap();
+            let _ = bootstrap(
+                &mut &*script,
+                &mut Vec::new(),
+                &deploy,
+                None,
+                &Abort::default(),
+                &report,
+            );
             seen.into_inner()
         };
         assert_eq!(stages(b"winc:ready\n"), [Stage::Starting]);

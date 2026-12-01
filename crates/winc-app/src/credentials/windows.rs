@@ -78,10 +78,10 @@ pub(super) fn set(service: &str, name: &str, secret: &str) -> bool {
     unsafe { CredWriteW(&credential, 0) != 0 }
 }
 
-pub(super) fn delete(service: &str, name: &str) {
+pub(super) fn delete(service: &str, name: &str) -> bool {
     let target = target(service, name);
     // SAFETY: `target` 以 NUL 结尾。
-    unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
+    unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) != 0 }
 }
 
 pub(super) fn names(service: &str) -> Vec<String> {

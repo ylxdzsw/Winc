@@ -46,7 +46,7 @@ pub(crate) fn local_folder(folders: &BTreeMap<String, String>, path: &Path) -> O
 /// 拆开 `remote.localFolders` 的键 `目标:/路径`（读配置时已规范过）；目标无效时返回 `None`。
 fn parse_key(key: &str) -> Option<(Target, &str)> {
     let at = key.find(":/")?;
-    let target = Target::new(&key[..at])?;
+    let target = Target::from_id(&key[..at])?;
     Some((target, &key[at + 1..]))
 }
 

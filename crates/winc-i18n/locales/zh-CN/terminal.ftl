@@ -11,6 +11,7 @@ terminal-move-to-panel = 将终端移到面板
 terminal-tab-default-name = 终端
 terminal-new = 新建终端
 terminal-module-disabled = 终端模块未启用
+terminal-connector-unsupported = Connector 连接不支持交互式终端。
 
 ## 终端组件
 

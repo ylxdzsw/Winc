@@ -283,6 +283,30 @@ fn ssh_arguments_name_a_remote_folder_and_files() {
     }
 }
 
+#[test]
+fn connector_urls_keep_the_machine_path_and_position() {
+    let url = "connector://-Build_9/srv/a%C3%A9%3A2%23:10:4";
+    let parsed = args(&[url]).unwrap();
+    let open = remote_open(&parsed.targets).unwrap();
+    assert_eq!(open.target.connector_name(), Some("-Build_9"));
+    let file = &open.files[0];
+    assert_eq!(
+        winc_backend::locate(&file.path).unwrap().path,
+        "/srv/aé:2#".as_bytes()
+    );
+    assert_eq!((file.line, file.col), (Some(9), Some(3)));
+    assert_eq!(argument(file), OsString::from(url));
+    assert_eq!(parse([argument(file)]).unwrap(), parsed);
+    for bad in [
+        "connector://box",
+        "connector://box:22/srv",
+        "ssh://connector+box/srv",
+    ] {
+        assert!(args(&[bad]).is_err());
+    }
+    assert!(args(&["connector://box/srv", "ssh://box/srv/file:1"]).is_err());
+}
+
 /// 资源管理器在盘符根目录传入的 `"C:\"` 到程序里是 `C:"`：补回结尾的反斜杠。
 #[test]
 fn a_path_that_lost_its_trailing_backslash_gets_it_back() {
