@@ -62,7 +62,6 @@ impl Discovery {
             detail: detail.into(),
             icon,
             action,
-            removable: false,
         };
         let mut rows = Vec::new();
         if matches!(self, Self::Loading(_)) {
@@ -78,7 +77,10 @@ impl Discovery {
                     let reason = t!("workspace-connector-update-agent");
                     (reason, RowAction::Unavailable(reason))
                 } else if let Some(target) = target {
-                    (machine.system.as_str(), RowAction::Host(target))
+                    (
+                        machine.system.as_str(),
+                        RowAction::Host(target, machine.system.clone()),
+                    )
                 } else {
                     let reason = t!("workspace-connector-invalid-name");
                     (reason, RowAction::Unavailable(reason))
@@ -99,7 +101,7 @@ impl Discovery {
                     t!("workspace-connector-refresh"),
                     detail,
                     RowIcon::Host,
-                    RowAction::Connector,
+                    RowAction::Refresh,
                 ));
             }
             let set = if matches!(self, Self::NoToken) {
@@ -194,7 +196,7 @@ mod tests {
     fn only_spawn_capable_machines_offer_a_connector_target() {
         let machine = |name: &str, spawn| Machine {
             name: name.into(),
-            system: "Linux".into(),
+            system: "linux".into(),
             spawn,
         };
         let machines =
@@ -202,9 +204,9 @@ mod tests {
         let rows = machines.rows("WORKER");
         assert_eq!(rows.len(), 2);
         assert!(
-            matches!(&rows[0].action, RowAction::Host(t) if t.connector_name() == Some("worker-a"))
+            matches!(&rows[0].action, RowAction::Host(t, system) if t.connector_name() == "worker-a" && system == "linux")
         );
-        assert!(rows[0].hint().is_none()); // No SSH-edit shortcut.
+        assert!(rows[0].hint().is_none());
         assert!(matches!(rows[1].action, RowAction::Unavailable(_)));
     }
 }

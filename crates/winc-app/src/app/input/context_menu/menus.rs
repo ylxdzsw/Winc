@@ -132,16 +132,15 @@ pub fn document_language_menu(named: bool, recent: &[String]) -> Vec<MenuEntry> 
 /// 去掉 `menu` 中只能在本机执行的项，并合并因此相邻的分隔线。
 ///
 /// 远端主机上的文件无法交给本机的文件管理器，除非它所在的目录挂载在本机（`mounted`，见配置项
-/// `remote.localFolders`），此时显示的是本机上的那一份；`terminal` 为 `false`（终端模块关闭）时
-/// 「在终端中打开」只能启动本机的终端程序，同样去掉。
-pub fn without_local_only(menu: Vec<MenuEntry>, terminal: bool, mounted: bool) -> Vec<MenuEntry> {
+/// `remote.localFolders`），此时显示的是本机上的那一份。Connector 目录不能在交互式终端中打开。
+pub fn without_local_only(menu: Vec<MenuEntry>, mounted: bool) -> Vec<MenuEntry> {
     use MenuCommand::{LocationReveal, OpenInTerminal, Reveal};
 
     let mut kept: Vec<MenuEntry> = Vec::with_capacity(menu.len());
     for entry in menu {
         let dropped = match &entry {
             MenuEntry::Item(Reveal | LocationReveal, _) => !mounted,
-            MenuEntry::Item(OpenInTerminal, _) => !terminal,
+            MenuEntry::Item(OpenInTerminal, _) => true,
             MenuEntry::Separator => matches!(kept.last(), None | Some(MenuEntry::Separator)),
             _ => false,
         };
@@ -688,15 +687,12 @@ pub fn diff_menu(right: bool, on_hunk: bool, blame: bool) -> Vec<MenuEntry> {
 /// 返回项目名菜单的菜单项：最近的目录（不含当前目录；按住 `⌥` 时是「在新窗口中打开」），之后是「新
 /// 建窗口」「打开目录…」「关闭目录」；有 WSL 发行版时另有「打开 WSL 目录」子菜单。
 ///
-/// `recent`、`current` 为最近列表的长度和当前目录的位置，`opened` 表示是否已打开目录。`hosts` 为
-/// `ssh` 配置中的主机数，远程模块关闭时为 `None`；有主机时「连接到 SSH 主机」是按主机列出的子
-/// 菜单。`connected` 为真时「关闭目录」之前有「断开 SSH 连接」。
 pub fn project_menu(
     recent: usize,
     current: Option<usize>,
     opened: bool,
     distros: usize,
-    hosts: Option<usize>,
+    remote_enabled: bool,
     connected: bool,
 ) -> Vec<MenuEntry> {
     use MenuEntry::{Alternate, Item, Separator, Submenu};
@@ -722,17 +718,8 @@ pub fn project_menu(
             items.collect(),
         ));
     }
-    match hosts {
-        None => {}
-        Some(0) => menu.push(Item(MenuCommand::RemoteConnect, true)),
-        Some(hosts) => {
-            let mut items: Vec<MenuEntry> = (0..hosts)
-                .map(|i| Item(MenuCommand::RemoteHost(i), true))
-                .collect();
-            items.push(Separator);
-            items.push(Item(MenuCommand::RemoteOther, true));
-            menu.push(Submenu(t!("workspace-remote-submenu").to_owned(), items));
-        }
+    if remote_enabled {
+        menu.push(Item(MenuCommand::RemoteConnect, true));
     }
     if connected {
         menu.push(Item(MenuCommand::RemoteDisconnect, true));

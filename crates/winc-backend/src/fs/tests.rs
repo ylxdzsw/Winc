@@ -120,7 +120,7 @@ fn stamps_keep_the_nanoseconds_on_both_sides_of_the_epoch() {
 
 #[test]
 fn virtual_paths_need_a_connection_and_never_touch_the_local_file_system() {
-    let file = virtual_path(&Target::new("unconnected-fs").unwrap(), b"/etc/hosts");
+    let file = virtual_path(&Target::connector("unconnected-fs").unwrap(), b"/etc/hosts");
     let unconnected = |result: io::Result<()>| {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotConnected);
     };

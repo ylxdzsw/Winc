@@ -171,7 +171,6 @@ fn draw_nav(app: &App, frame: &mut Frame<'_>, layout: &SettingsLayout) {
                 .terminal
                 .opacity(app.terminal_enabled()),
             SettingsPage::Git => app.motion.module_fx.git.opacity(app.git_enabled()),
-            SettingsPage::Remote => app.motion.module_fx.remote.opacity(app.remote_enabled()),
             _ => 1.0,
         };
         let full = Rect::new(row.x, row.y, row.w, SETTINGS_NAV_ROW);
@@ -211,8 +210,6 @@ fn draw_nav_row(
         SettingsPage::Format => icons::format(frame, icon, p.text, layout.nav),
         SettingsPage::Git => icons::git(frame, icon, 1.0, p.text, layout.nav),
         SettingsPage::Terminal => icons::console(frame, icon, p.text, layout.nav),
-        SettingsPage::Remote => icons::remote(frame, icon, p.text, layout.nav),
-        SettingsPage::Ai => icons::sparkle(frame, icon, p.text, layout.nav),
         SettingsPage::Modules => icons::modules(frame, icon, p.text, layout.nav),
         SettingsPage::Keys => icons::keyboard(frame, icon, p.text, layout.nav),
         SettingsPage::About => icons::about(frame, icon, p.text, layout.nav),
@@ -754,16 +751,6 @@ fn draw_field(app: &mut App, frame: &mut Frame<'_>, row: &SettingRow, clip: Rect
             crate::app::rulers_text(&app.config.editor_rulers),
             t!("settings-editor-rulers-none"),
         ),
-        Setting::AiBaseUrl => (
-            app.config.ai_base_url.clone(),
-            t!("settings-ai-base-url-default"),
-        ),
-        Setting::AiModel => (app.config.ai_model.clone(), t!("settings-ai-model-unset")),
-        // 密钥不显示明文，只显示末尾几位，用于区分不同的密钥。
-        Setting::AiApiKey => (
-            app.config.ai_api_key.as_deref().map(masked),
-            t!("settings-ai-api-key-unset"),
-        ),
         _ => (app.config.editor_font.clone(), t!("settings-font-default")),
     };
     // 字体输入框的文字不进入右端的下拉按钮。
@@ -1141,12 +1128,4 @@ fn outline(frame: &mut Frame<'_>, color: Color, rect: Rect, radius: f32, clip: R
     let inner = rect.inset(0.5, 0.5);
     let shapes = Stroke::rounded_rect(Rect::new(inner.x, inner.y, inner.w, inner.h), radius - 0.5);
     frame.stroke(&shapes, 1.0, color, clip);
-}
-
-/// 返回密钥 `key` 的显示文本：8 个圆点加末尾 4 个字符；不超过 8 个字符时只显示圆点。
-fn masked(key: &str) -> String {
-    let count = key.chars().count();
-    let shown = if count > 8 { 4 } else { 0 };
-    let tail: String = key.chars().skip(count - shown).collect();
-    format!("{}{tail}", "•".repeat(8))
 }

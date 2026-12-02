@@ -1,6 +1,6 @@
 //! 远端主机上的程序：用户登录 shell 的 `PATH`，以及按名字查找程序。
 //!
-//! 服务进程由 `ssh` 直接启动，它的环境不经过用户的登录脚本，`PATH` 里通常没有用户自己安装的
+//! 服务进程由 Connector 启动，它的环境不经过用户的登录脚本，`PATH` 里通常没有用户自己安装的
 //! 工具（`~/.cargo/bin`、版本管理器的目录）。在远端运行用户的工具之前，先向登录 shell 问出
 //! 它的 `PATH`；每台主机只问一次。
 
@@ -39,7 +39,7 @@ fn ask(dir: &Path, exec: &Exec) -> Option<String> {
 /// `None`，这时命令沿用服务进程的环境。第一次调用要等远端应答，在后台线程上调用。
 pub fn login_path(dir: &Path) -> Option<String> {
     let at = winc_backend::locate(dir)?;
-    // Windows 主机上服务进程经 `ssh` 在用户的登录会话中启动，环境中已是用户的 `PATH`。
+    // Windows 主机上服务进程由 Connector 在用户会话中启动，环境中已是用户的 `PATH`。
     if on_windows(&at.target) {
         return None;
     }

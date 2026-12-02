@@ -46,8 +46,6 @@ pub enum Pick {
     AddFolder,
     /// 设置中选择窗口的背景图片。
     BackgroundImage,
-    /// 连接远端主机对话框中密钥文件右端的按钮：选密钥文件，从 `~/.ssh` 开始。
-    KeyFile,
     /// 远端文件树的「下载…」：选本机的目录，把参数中的各项下载到那里。
     Download(Vec<PathBuf>),
     /// 「将项目另存为…」：选项目文件的保存位置。
@@ -570,16 +568,8 @@ impl App {
         if self.open_in_builtin_terminal(&dir) {
             return;
         }
-        let remote = winc_backend::is_remote(&dir);
         if self.frame.bench.silent() || cfg!(test) {
-            self.opened_terminal = Some(dir.clone());
-            if !remote {
-                return;
-            }
-        }
-        // 远端主机上的目录只能在内置终端中打开：本机的终端程序进不去。
-        if remote {
-            self.notify(NoticeKind::Warning, t!("workspace-remote-terminal"));
+            self.opened_terminal = Some(dir);
             return;
         }
         if let Err(e) = system::open_terminal(&dir, self.config.external_terminal.as_deref()) {
@@ -1158,7 +1148,6 @@ impl App {
                 (name, dir)
             }
             Pick::FolderOf(dir) => (String::new(), Some(dir.clone())),
-            Pick::KeyFile => (String::new(), crate::app::remote::key_dir()),
             Pick::SaveProject => self.project_save_place(),
             Pick::ExportSettings => (EXPORTED_SETTINGS.to_owned(), None),
             Pick::Open
@@ -1180,7 +1169,7 @@ impl App {
                 return;
             };
             let panel = match &kind {
-                Pick::Open | Pick::BackgroundImage | Pick::KeyFile => Panel::Open {
+                Pick::Open | Pick::BackgroundImage => Panel::Open {
                     files: true,
                     dir: dir.as_deref(),
                     types: &[],
@@ -1253,14 +1242,6 @@ impl App {
                     };
                     (choose, t!("cmd-import-settings"))
                 }
-                Pick::KeyFile => {
-                    let choose = Choose::Open {
-                        directory: false,
-                        dir: dir.as_deref(),
-                        types: None,
-                    };
-                    (choose, t!("workspace-remote-dialog-key-choose"))
-                }
                 Pick::OpenFolder
                 | Pick::FolderOf(_)
                 | Pick::WslFolder(_)
@@ -1320,7 +1301,6 @@ impl App {
             let title = match &kind {
                 Pick::Open | Pick::BackgroundImage => t!("cmd-open-file"),
                 Pick::OpenProject => t!("cmd-open-project"),
-                Pick::KeyFile => t!("workspace-remote-dialog-key-choose"),
                 Pick::OpenFolder | Pick::FolderOf(_) | Pick::WorktreeFolder => {
                     t!("cmd-open-folder")
                 }
@@ -1361,7 +1341,6 @@ impl App {
                 let path = match &kind {
                     Pick::Open
                     | Pick::BackgroundImage
-                    | Pick::KeyFile
                     | Pick::OpenProject
                     | Pick::ImportSettings => dialog.pick_file(),
                     Pick::OpenFolder
@@ -1412,7 +1391,6 @@ impl App {
             | Pick::WorktreeFolder
             | Pick::AddFolder
             | Pick::BackgroundImage
-            | Pick::KeyFile
             | Pick::Download(_)
             | Pick::SaveProject
             | Pick::OpenProject
@@ -1428,7 +1406,6 @@ impl App {
             Pick::WorktreeFolder => self.worktree_folder_picked(path),
             Pick::AddFolder => self.add_folder(&path),
             Pick::BackgroundImage => self.set_background_image(Some(path)),
-            Pick::KeyFile => self.key_file_picked(&path),
             Pick::Download(paths) => self.download(paths, path),
             Pick::SaveProject => self.save_project_as(path),
             Pick::OpenProject => self.open_from_outside(&path),

@@ -8,16 +8,8 @@ use std::path::{Component, Path, PathBuf};
 
 use super::ProjectFolder;
 
-/// VS Code 写成 `uri` 的目录对应的路径：本机的 `file://`，以及 SSH 远端的
-/// `vscode-remote://ssh-remote+主机/路径`（对应的虚拟路径）；其他位置返回 `None`。
+/// VS Code 写成 `uri` 的本机 `file://` 目录，其他协议不支持。
 pub(super) fn folder_uri(uri: &str) -> Option<PathBuf> {
-    if let Some(rest) = uri.strip_prefix("vscode-remote://") {
-        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let host = percent_decode(authority.strip_prefix("ssh-remote+")?)?;
-        let target = winc_backend::Target::new(&host)?;
-        let path = percent_decode(path)?;
-        return Some(winc_backend::virtual_path(&target, path.as_bytes()));
-    }
     let rest = uri.strip_prefix("file://")?;
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
     let path = percent_decode(rest)?;
@@ -61,6 +53,9 @@ pub(super) fn parse_ipr(text: &str, dir: &Path) -> Option<Vec<ProjectFolder>> {
 /// 基于目录的 IDEA 项目 `dir`（含 `.idea/modules.xml`）中在 `dir` 之外的模块内容根目录；不是
 /// IDEA 项目或没有这样的目录时为空。
 pub fn idea_folders(dir: &Path) -> Vec<PathBuf> {
+    if winc_backend::is_remote(dir) {
+        return Vec::new();
+    }
     match std::fs::read_to_string(dir.join(".idea").join("modules.xml")) {
         Ok(text) => outer_roots(&text, dir),
         Err(_) => Vec::new(),
@@ -69,10 +64,14 @@ pub fn idea_folders(dir: &Path) -> Vec<PathBuf> {
 
 /// 项目文件 `xml` 中各模块的内容根目录里，不在项目目录 `dir` 之内的，按出现的顺序，不重复。
 fn outer_roots(xml: &str, dir: &Path) -> Vec<PathBuf> {
-    let dir = lexical(dir);
+    let Some(dir) = lexical(dir) else {
+        return Vec::new();
+    };
     let mut roots: Vec<PathBuf> = Vec::new();
     for module in attributes(xml, "module", "filepath") {
-        let file = lexical(&expand(&module, &dir, &dir));
+        let Some(file) = lexical(&expand(&module, &dir, &dir)) else {
+            continue;
+        };
         let Ok(iml) = std::fs::read_to_string(&file) else {
             continue;
         };
@@ -86,7 +85,9 @@ fn outer_roots(xml: &str, dir: &Path) -> Vec<PathBuf> {
             let Some(path) = url.strip_prefix("file://") else {
                 continue;
             };
-            let root = lexical(&expand(path, &dir, module_dir));
+            let Some(root) = lexical(&expand(path, &dir, module_dir)) else {
+                continue;
+            };
             if !root.starts_with(&dir) && !roots.contains(&root) {
                 roots.push(root);
             }
@@ -103,8 +104,9 @@ fn expand(value: &str, project: &Path, module: &Path) -> PathBuf {
     PathBuf::from(text)
 }
 
-/// 去掉路径中的 `.`，并按字面消去 `..`，不访问文件系统。
-fn lexical(path: &Path) -> PathBuf {
+/// 整理本机路径的 `.` 和 `..`，不访问文件系统。不从虚拟根向上走到本机目录。
+fn lexical(path: &Path) -> Option<PathBuf> {
+    winc_backend::ensure_local(path).ok()?;
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
@@ -117,7 +119,7 @@ fn lexical(path: &Path) -> PathBuf {
             other => out.push(other),
         }
     }
-    out
+    Some(out)
 }
 
 /// `xml` 中各个 `<tag …>` 元素的 `name` 属性值，按出现的顺序，已还原 XML 的字符实体。

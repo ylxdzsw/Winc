@@ -51,8 +51,6 @@ pub(crate) enum FormKind {
     RenameGroup,
     /// 交互式变基。
     Rebase(Box<RebaseForm>),
-    /// 连接远端主机：主机、端口，见 [`crate::app::remote`]。
-    Connect,
     /// Set the gateway's controller token, or confirm removal of the saved token.
     ConnectorToken { remove: bool },
     /// 推送或拉取：远程、分支、会送出或带来的提交；推送可一并推送标签，拉取可选变基。
@@ -108,7 +106,6 @@ impl FormKind {
         match self {
             FormKind::Question(prompt, origin) => Some(QuestionView::of(prompt, origin.as_deref())),
             FormKind::Remote { editing } => Some(QuestionView::remote(editing.as_deref())),
-            FormKind::Connect => Some(QuestionView::connect()),
             FormKind::ConnectorToken { remove } => Some(QuestionView::connector_token(*remove)),
             FormKind::GoToRevision => Some(QuestionView::go_to_revision()),
             FormKind::CompareRevision { commit } => Some(QuestionView::compare_revision(commit)),
@@ -132,8 +129,6 @@ pub(crate) struct FormDialog {
     pub name: TextField,
     /// 询问对话框的第二个输入框：登录的密码（遮盖）、远程仓库的地址；其他表单不显示。
     pub second: TextField,
-    /// 连接对话框的第三个输入框：密钥文件；其他表单不显示。
-    pub third: TextField,
     /// 新分支从哪个分支开始；`None` 是当前分支（游离时是当前提交）。
     pub base: Option<String>,
     /// 用「位置」右端的目录按钮选的目录，工作树建在它下面；`None` 是默认位置（见
@@ -332,7 +327,6 @@ impl App {
             kind,
             name,
             second: TextField::masked(),
-            third: TextField::default(),
             base: None,
             folder: None,
             copy: true,
@@ -357,9 +351,6 @@ impl App {
         if matches!(dialog.kind, FormKind::Question(..)) {
             self.decline_git_question();
         }
-        if matches!(dialog.kind, FormKind::Connect) {
-            self.connect_dialog_closed();
-        }
         self.ime.field_preedit.clear();
         if self.focus == Focus::Dialog {
             self.focus = dialog.back;
@@ -373,7 +364,6 @@ impl App {
         let window = self.layout.window;
         match self.overlays.form_dialog.as_ref().map(|d| &d.kind) {
             Some(FormKind::Clone) => DialogLayout::clone_form(window),
-            Some(FormKind::Connect) => DialogLayout::connect_form(window),
             Some(FormKind::Rebase(form)) if form.reword => DialogLayout::reword(window),
             Some(FormKind::Rebase(form)) => {
                 DialogLayout::rebase(window, form.rows.len(), form.pushed > 0)
@@ -426,7 +416,6 @@ impl App {
             FormKind::Remote { editing } => {
                 self.remote_plan(editing.as_deref(), dialog.name.text(), dialog.second.text())
             }
-            FormKind::Connect => self.connect_plan(dialog),
             FormKind::ConnectorToken { remove } => FormPlan {
                 problem: None,
                 confirm: if *remove {
@@ -653,10 +642,6 @@ impl App {
             self.answer_git_question();
             return;
         }
-        if matches!(dialog.kind, FormKind::Connect) {
-            self.submit_connect();
-            return;
-        }
         if let FormKind::ConnectorToken { remove } = dialog.kind {
             self.submit_connector_token(remove);
             return;
@@ -717,7 +702,6 @@ impl App {
                 self.git_new_branch(name, from, checkout);
             }
             FormKind::Question(..)
-            | FormKind::Connect
             | FormKind::ConnectorToken { .. }
             | FormKind::GoToRevision
             | FormKind::CompareRevision { .. }
@@ -811,9 +795,6 @@ impl App {
         }
         if layout.second.w > 0.0 {
             order.push(DialogPart::Second);
-        }
-        if layout.third.w > 0.0 {
-            order.push(DialogPart::Third);
         }
         if plan.base_enabled && !pushing {
             order.push(DialogPart::Base);
@@ -945,7 +926,7 @@ impl App {
             return;
         }
         match self.dialog_part_at(x, y) {
-            Some(part @ (DialogPart::Branch | DialogPart::Second | DialogPart::Third)) => {
+            Some(part @ (DialogPart::Branch | DialogPart::Second)) => {
                 self.focus = Focus::Dialog;
                 if let Some(dialog) = &mut self.overlays.form_dialog {
                     dialog.focus = part;
@@ -965,11 +946,10 @@ impl App {
             .form_dialog
             .as_ref()
             .map(|dialog| &dialog.kind);
-        let connecting = matches!(shown, Some(FormKind::Connect));
         match part {
             DialogPart::Close | DialogPart::Cancel => self.close_form_dialog(),
             DialogPart::Confirm => self.submit_form_dialog(),
-            DialogPart::Branch | DialogPart::Second | DialogPart::Third => {
+            DialogPart::Branch | DialogPart::Second => {
                 self.submit_form_dialog();
             }
             DialogPart::Base => {
@@ -981,7 +961,6 @@ impl App {
                 };
                 self.open_context_menu(target, menu_below(base));
             }
-            DialogPart::Change if connecting => self.pick(crate::app::Pick::KeyFile),
             DialogPart::Change => self.pick(crate::app::Pick::WorktreeFolder),
             DialogPart::RebaseList => self.submit_form_dialog(),
             part @ (DialogPart::RebaseRow(_)

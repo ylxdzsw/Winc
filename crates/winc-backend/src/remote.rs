@@ -1,8 +1,8 @@
 //! 远端主机：到服务进程的连接，以及经连接执行的文件操作。
 //!
 //! 每个连接目标至多一个连接，登记在进程级的表中，[`fs`](crate::fs) 中的函数遇到虚拟路径时按
-//! 目标取用。连接在一对字节流上收发，对端是服务进程（[`serve`]）；SSH 使用子进程管道，
-//! Connector 则将远端进程的管道经 WebSocket 接入。
+//! 目标取用。连接在一对字节流上收发，对端是服务进程（[`serve`]）。
+//! Connector 将远端进程的管道经 WebSocket 接入。
 //!
 //! 请求是同步的：发出后等待应答。同一连接上可以同时有多个请求，各自等待自己的应答。会等待
 //! 网络的调用不能发生在界面线程上，见 [`forbid_blocking`]。除文件操作外，还可以在远端运行
@@ -18,7 +18,6 @@ mod wire;
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::io::{self, BufReader, BufWriter, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -28,7 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub use deploy::{Abort, ConnectError, Deploy, Program, Stage};
-pub use host::{Host, Shell, host};
+pub use host::{Host, host};
 #[cfg(feature = "test-support")]
 pub use server::{Builtin, register_builtin};
 pub use server::{answer_from_server, serve};
@@ -45,7 +44,7 @@ use crate::fs::{Kind, Metadata, SaveError};
 pub struct Connection {
     link: Arc<Link>,
     reader: Option<thread::JoinHandle<()>>,
-    /// 对端主机的系统和 shell，由建立连接的传输层提供。
+    /// 对端主机的系统，由建立连接的传输层提供。
     host: Host,
 }
 
@@ -183,7 +182,7 @@ impl Link {
         if !unexpected {
             return;
         }
-        // 对端或 `ssh` 自己结束了：连接已不可用，结束并回收子进程，不留下僵尸进程。
+        // 对端结束了：连接已不可用，结束并回收子进程，不留下僵尸进程。
         if let Some(child) = (self.child.lock())
             .unwrap_or_else(PoisonError::into_inner)
             .as_mut()
@@ -393,7 +392,7 @@ impl Connection {
         }
     }
 
-    /// 对端主机的系统和登录 shell。
+    /// 对端主机的系统。
     pub fn host(&self) -> Host {
         self.host
     }
@@ -412,7 +411,7 @@ impl Connection {
         reply.finish()
     }
 
-    /// 设置连接意外中断（对端退出、`ssh` 因网络中断结束）时调用的函数，在读取应答的线程上
+    /// 设置连接意外中断（例如对端退出）时调用的函数，在读取应答的线程上
     /// 调用一次；本程序主动断开时不调用。已有的函数被替换。
     pub fn on_close(&self, hook: impl FnOnce() + Send + 'static) {
         *(self.link.on_close.lock()).unwrap_or_else(PoisonError::into_inner) = Some(Box::new(hook));
@@ -552,8 +551,7 @@ impl Connection {
 /// 不会抢在它之前结束子进程，否则远端的命令无人结束。
 const SHUTDOWN: Duration = Duration::from_secs(3);
 
-/// 请子进程结束之后等待它退出的最长时间（秒），超过后强制结束。`ssh` 收到信号后只需关闭
-/// 连接并删除控制套接字，不等待网络。
+/// 请子进程结束之后等待它退出的最长时间（秒），超过后强制结束。
 const TERMINATE: Duration = Duration::from_secs(1);
 
 /// 请子进程自行结束（`SIGTERM`），返回是否已发出；没有这种信号的系统上返回假。
@@ -599,7 +597,7 @@ impl Link {
         if exited(child, SHUTDOWN) {
             return;
         }
-        // 被复用的 `ssh` 在别的会话（终端）结束前不退出：先请它结束，让它删除控制套接字。
+        // 先请子进程退出，超时后强制结束。
         if terminate(child) && exited(child, TERMINATE) {
             return;
         }
@@ -719,7 +717,7 @@ pub(crate) type Pair = (Arc<Connection>, Vec<u8>, Vec<u8>);
 /// 一个在本机、一个在远端，或分属两个连接时返回 [`io::ErrorKind::Unsupported`]：改名不能跨
 /// 主机，复制由调用方先分出跨主机的情况。其余同 [`connection`]。
 pub(crate) fn pair(from: &Path, to: &Path) -> io::Result<Option<Pair>> {
-    match (crate::locate(from), crate::locate(to)) {
+    match (crate::path::route(from)?, crate::path::route(to)?) {
         (None, None) => Ok(None),
         (Some(from), Some(to)) if from.target == to.target => {
             Ok(Some((connection(&from.target)?, from.path, to.path)))
@@ -736,8 +734,7 @@ const PROBE: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 5000 }
 
 /// 有请求在等待而对端安静多久之后记为没有响应（20 秒）。
 ///
-/// 取值与常见编辑器判定远程连接超时的时间一致。这里只用于提示，不断开连接：何时放弃由
-/// `ssh` 按用户的设置决定。本 crate 的测试中缩短为 200 ms。
+/// 取值与常见编辑器判定远程连接超时的时间一致。这里只用于提示，不断开连接：断开由传输层决定。本 crate 的测试中缩短为 200 ms。
 const STALL: Duration = Duration::from_millis(if cfg!(test) { 200 } else { 20_000 });
 
 /// 在时刻 `now` 检查有请求在等待的连接，返回（是否记为没有响应，是否发出探测）。
@@ -1191,7 +1188,7 @@ pub fn is_connected(target: &Target) -> bool {
 }
 
 /// 是否到 `target` 的连接上有请求在等待，而对端已有 20 秒没有任何动静：网络多半已经
-/// 停滞，`ssh` 还没有判定连接中断。连接仍然保留，对端恢复应答后随即为假。
+/// 停滞，传输层还没有报告连接中断。连接仍然保留，对端恢复应答后随即为假。
 pub fn is_stalled(target: &Target) -> bool {
     let connections = CONNECTIONS.lock().unwrap_or_else(PoisonError::into_inner);
     (connections.as_ref())
@@ -1268,232 +1265,4 @@ pub fn allow_blocking<R>(work: impl FnOnce() -> R) -> R {
     let result = work();
     BLOCKING_FORBIDDEN.set(forbidden);
     result
-}
-
-/// 各个目标登录时使用的密钥文件，由 [`set_identity`] 登记。
-static IDENTITIES: Mutex<Option<HashMap<Target, String>>> = Mutex::new(None);
-
-/// 登记连接 `target` 时使用的密钥文件 `key`（`ssh -i`）；`None` 或空的路径去掉登记，由用户的
-/// `ssh` 配置和 agent 决定。此后为该目标构造的 `ssh` 命令都带上它。
-///
-/// 路径原样交给 `ssh`，其中开头的 `~` 由 `ssh` 展开；这里不读取文件。
-pub fn set_identity(target: &Target, key: Option<&str>) {
-    let mut keys = IDENTITIES.lock().unwrap_or_else(PoisonError::into_inner);
-    let keys = keys.get_or_insert_default();
-    match key.filter(|key| !key.is_empty()) {
-        Some(key) => keys.insert(target.clone(), key.to_owned()),
-        None => keys.remove(target),
-    };
-}
-
-/// 返回为 `target` 登记的密钥文件（见 [`set_identity`]）。
-pub fn identity(target: &Target) -> Option<String> {
-    let keys = IDENTITIES.lock().unwrap_or_else(PoisonError::into_inner);
-    keys.as_ref()?.get(target).cloned()
-}
-
-/// 套接字地址中路径的最大长度（字节）：取所支持的系统中最小的一个（macOS 的 `sun_path` 为
-/// 104 字节，Linux 为 108）。
-const SOCKET_PATH_MAX: usize = 104;
-
-/// 控制套接字文件名的长度（字节）：前缀 `winc-`、`%C` 展开成的 40 个十六进制字符，以及
-/// `ssh` 创建套接字时临时加上的 17 个字符的后缀。
-const CONTROL_NAME: usize = 5 + 40 + 17;
-
-/// 已经以可复用的方式建立过连接的目标（见 [`Ssh::share`]）。
-static SHARED: Mutex<Vec<Target>> = Mutex::new(Vec::new());
-
-/// 返回供复用的连接使用的控制套接字（`ControlPath` 的值）：用户的 `~/.ssh` 目录中，按目标
-/// 区分（`%C` 是 `ssh` 对本机名、主机、端口和用户算出的摘要）。
-///
-/// `~/.ssh` 只有用户本人可以进入，套接字由 `ssh` 以只有本人可以访问的权限创建。不支持连接
-/// 复用的系统、目录不存在或路径放不进套接字地址时返回 `None`，这时不复用。
-fn control_path() -> Option<String> {
-    if !cfg!(unix) {
-        return None;
-    }
-    let dir = std::path::PathBuf::from(std::env::var_os("HOME")?).join(".ssh");
-    let text = dir.to_str()?;
-    let fits = text.len() + 1 + CONTROL_NAME < SOCKET_PATH_MAX;
-    // `%` 在 `ControlPath` 中引出替换，目录本身的 `%` 写成 `%%`。
-    (fits && dir.is_dir()).then(|| format!("{}/winc-%C", text.replace('%', "%%")))
-}
-
-/// 登录 `target` 的另一条 `ssh`（终端）复用已建立的连接所需的选项；该目标没有以可复用的
-/// 方式连接过时返回 `None`。
-///
-/// `ControlMaster=no` 使它只使用已有的连接，自己不成为被复用的一方；已有的连接不在了，或
-/// 服务器不允许再开会话时，`ssh` 自行改为单独登录。
-pub fn shared(target: &Target) -> Option<[String; 4]> {
-    let known = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-    let path = control_path().filter(|_| known.contains(target))?;
-    Some([
-        "-o".to_owned(),
-        "ControlMaster=no".to_owned(),
-        "-o".to_owned(),
-        format!("ControlPath={path}"),
-    ])
-}
-
-/// `ssh` 的可选行为。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Ssh {
-    /// 不向用户提问（`BatchMode=yes`）：需要输入口令或确认主机密钥时直接失败。
-    pub batch: bool,
-    /// 让 `ssh` 定期探测对端（`ServerAliveInterval=60`），网络中断后自行结束，连接上等待中的
-    /// 请求随之失败。命令行上的选项优先于用户的配置，只应在用户没有设置时使用（见
-    /// [`Ssh::filling`]）。
-    pub keep_alive: bool,
-    /// 限制建立网络连接的时间（`ConnectTimeout=15`）：主机没有应答时不必等到系统的时限。
-    /// 不限制登录，等待用户输入口令的时间不计入。同样只应在用户没有设置时使用。
-    pub connect_timeout: bool,
-    /// 让这条连接可以被复用（`ControlMaster=auto`）：此后登录同一目标的 `ssh`（终端）经它
-    /// 开会话，不再握手和认证。控制套接字在用户的 `~/.ssh` 目录中；连接结束时复用随之结束
-    /// （`ControlPersist=no`），不留下后台的 `ssh`。同样只应在用户没有设置时使用。
-    pub share: bool,
-}
-
-/// 读取 `ssh` 生效配置最长的等待时间（5 秒）。
-///
-/// `ssh -G` 不建立连接，通常在几十毫秒内结束；配置中的 `Match exec` 命令或主机名的规范化
-/// 可以使它等待。超过该时间按读不到配置处理，不补任何设置，连接仍然进行。
-const CONFIG_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// 运行 `command` 并返回它的标准输出；无法运行、以失败结束或超过 `timeout` 时返回 `None`，
-/// 超时的进程被结束。
-fn output_within(command: &mut Command, timeout: Duration) -> Option<Vec<u8>> {
-    let mut child = (command.stdout(Stdio::piped()).stderr(Stdio::null()))
-        .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
-    // 另起线程读输出：输出超过管道的容量时，进程等不到有人读就不会结束。
-    let reader = thread::spawn(move || {
-        let mut output = Vec::new();
-        io::Read::read_to_end(&mut stdout, &mut output).map(|_| output)
-    });
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let output = reader.join().ok()?.ok()?;
-    status?.success().then_some(output)
-}
-
-impl Ssh {
-    /// 返回为 `target` 补上用户没有设置的各项之后的行为，不向用户提问与否由调用方决定。
-    ///
-    /// 运行 `ssh -G` 读取对该主机生效的配置，不建立连接。无法运行时什么都不补：不能确定用户
-    /// 没有设置时，不替用户添加。
-    pub fn filling(target: &Target) -> Self {
-        let mut command = Command::new("ssh");
-        hide_console(&mut command);
-        if let Some(port) = target.port() {
-            command.arg("-p").arg(port.to_string());
-        }
-        command.arg("-G").arg(&*target.host()).stdin(Stdio::null());
-        match output_within(&mut command, CONFIG_TIMEOUT) {
-            Some(config) => Self::missing(&String::from_utf8_lossy(&config)),
-            None => Self::default(),
-        }
-    }
-
-    /// 按 `ssh -G` 输出的生效配置 `config`，返回其中没有设置、需要补上的各项。
-    ///
-    /// 没有设置的探测间隔输出为 `0`，没有设置的连接时限输出为 `none`；读不到这两项时不补。
-    /// 输出为空（无法读取配置）时什么都不补。
-    fn missing(config: &str) -> Self {
-        let value = |name: &str| {
-            config.lines().find_map(|line| {
-                let (key, value) = line.split_once(' ')?;
-                key.eq_ignore_ascii_case(name).then_some(value.trim())
-            })
-        };
-        if config.trim().is_empty() {
-            return Self::default();
-        }
-        Self {
-            batch: false,
-            keep_alive: value("serveraliveinterval") == Some("0"),
-            connect_timeout: matches!(value("connecttimeout"), Some("none" | "0" | "-1")),
-            // 没有设置时 `controlmaster` 输出为 `false`，`controlpath` 一行不出现。
-            share: value("controlmaster") == Some("false")
-                && matches!(value("controlpath"), None | Some("none")),
-        }
-    }
-}
-
-/// 用户没有设置时使用的探测间隔：`ssh` 每 60 秒探测一次，连续 3 次（OpenSSH 的默认次数）
-/// 没有应答后结束连接。
-const KEEP_ALIVE: &str = "ServerAliveInterval=60";
-
-/// 用户没有设置时使用的连接时限（15 秒）：超过后 `ssh` 报告超时并结束。系统的时限由 TCP
-/// 重传决定，通常在一分钟以上；15 秒足以覆盖高延迟的网络，又不让用户对着无应答的主机久等。
-const CONNECT_TIMEOUT: &str = "ConnectTimeout=15";
-
-/// Windows 上图形程序启动命令行程序时默认弹出控制台窗口：`CREATE_NO_WINDOW`（`0x0800_0000`）
-/// 使其不创建窗口。其他系统上没有效果。
-fn hide_console(command: &mut Command) {
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000);
-    #[cfg(not(windows))]
-    let _ = command;
-}
-
-/// 返回经 `ssh` 连接 `target` 并在远端运行程序 `server` 的命令。
-///
-/// 目标和 `ssh` 的其余设置取自用户的 `~/.ssh/config`。`-T` 不分配终端，`RemoteCommand=none`
-/// 使配置中为该主机设置的登录命令不替换这里的程序；`server` 作为一个整体交给远端的 shell，
-/// 其中的字符不被解释。
-pub fn ssh_command(target: &Target, server: &str, options: Ssh) -> Command {
-    let mut command = ssh(target, options);
-    command.arg(quote(server));
-    command
-}
-
-/// 返回连接 `target` 的 `ssh` 命令，其后追加的参数是在远端运行的命令；参数的含义见
-/// [`ssh_command`]。选项都写在主机之前：主机之后的参数属于远端的命令。
-fn ssh(target: &Target, options: Ssh) -> Command {
-    let mut command = Command::new("ssh");
-    hide_console(&mut command);
-    command.args(["-T", "-o", "RemoteCommand=none"]);
-    if options.batch {
-        command.args(["-o", "BatchMode=yes"]);
-    }
-    if options.keep_alive {
-        command.args(["-o", KEEP_ALIVE]);
-    }
-    if options.connect_timeout {
-        command.args(["-o", CONNECT_TIMEOUT]);
-    }
-    if let Some(path) = control_path().filter(|_| options.share) {
-        command.args(["-o", "ControlMaster=auto", "-o", "ControlPersist=no", "-o"]);
-        command.arg(format!("ControlPath={path}"));
-        let mut known = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
-        if !known.contains(target) {
-            known.push(target.clone());
-        }
-    }
-    // 密钥文件是 `-i` 的值，单独一个参数：以 `-` 开头也不会被当作选项。
-    if let Some(key) = identity(target) {
-        command.arg("-i").arg(key);
-    }
-    // 指定了端口时由 `-p` 给出；没有指定时不加，由用户的配置决定。
-    if let Some(port) = target.port() {
-        command.arg("-p").arg(port.to_string());
-    }
-    command.arg(&*target.host()).arg("--");
-    command
-}
-
-/// 把 `text` 写成远端 shell 中的一个词：包在单引号内，其中的单引号写成 `'\''`。
-fn quote(text: &str) -> OsString {
-    format!("'{}'", text.replace('\'', r"'\''")).into()
 }

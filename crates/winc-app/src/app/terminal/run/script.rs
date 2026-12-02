@@ -8,7 +8,7 @@ use winc_config::RunConfig;
 
 use super::{ShellKind, launch_kind};
 use crate::app::App;
-use crate::app::terminal::helper::{Integration, default_shell_applies, launch, os_bytes};
+use crate::app::terminal::helper::{default_shell_applies, launch, os_bytes};
 
 /// 脚本的种类，决定交给哪个程序运行（见 [`script_kind`]）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,7 +192,7 @@ impl App {
         let dir = os_bytes(path.parent()?.as_os_str());
         let shell = self.config.terminal_shell.as_deref();
         let shell = shell.filter(|_| default_shell_applies(&dir, windows));
-        let kind = launch_kind(&launch(shell, dir, windows, Integration::Off)?, windows);
+        let kind = launch_kind(&launch(shell, dir, windows)?, windows);
         Some((kind, root))
     }
 

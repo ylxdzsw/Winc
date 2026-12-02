@@ -25,7 +25,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{locate, remote};
+use crate::path::route;
+use crate::remote;
 
 /// 文件的种类。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,7 +196,7 @@ impl From<&std::fs::Metadata> for Metadata {
 /// 与 `std::fs::metadata` 相同；`path` 是虚拟路径时还有连接的错误，见本模块的说明。
 pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
     let path = path.as_ref();
-    match locate(path) {
+    match route(path)? {
         None => std::fs::metadata(path).map(|m| Metadata::from(&m)),
         Some(at) => remote::connection(&at.target)?.metadata(&at.path, true),
     }
@@ -208,7 +209,7 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
 /// 与 `std::fs::symlink_metadata` 相同；`path` 是虚拟路径时还有连接的错误，见本模块的说明。
 pub fn symlink_metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
     let path = path.as_ref();
-    match locate(path) {
+    match route(path)? {
         None => std::fs::symlink_metadata(path).map(|m| Metadata::from(&m)),
         Some(at) => remote::connection(&at.target)?.metadata(&at.path, false),
     }
@@ -226,12 +227,13 @@ pub fn metadata_many<P: AsRef<Path>>(paths: &[P]) -> Vec<io::Result<Metadata>> {
     let mut groups: Vec<(crate::Target, Vec<Indexed>)> = Vec::new();
     for (index, path) in paths.iter().enumerate() {
         let path = path.as_ref();
-        match locate(path) {
-            None => {
+        match route(path) {
+            Err(e) => results.push(Some(Err(e))),
+            Ok(None) => {
                 let found = std::fs::metadata(path).map(|m| Metadata::from(&m));
                 results.push(Some(found));
             }
-            Some(at) => {
+            Ok(Some(at)) => {
                 results.push(None);
                 match groups.iter_mut().find(|(target, _)| *target == at.target) {
                     Some((_, group)) => group.push((index, at.path)),
@@ -305,7 +307,7 @@ pub fn exists(path: impl AsRef<Path>) -> bool {
 /// 与 `std::fs::read` 相同；`path` 是虚拟路径时还有连接的错误，见本模块的说明。
 pub fn read(path: impl AsRef<Path>) -> io::Result<Vec<u8>> {
     let path = path.as_ref();
-    match locate(path) {
+    match route(path)? {
         None => std::fs::read(path),
         Some(at) => remote::connection(&at.target)?.read(&at.path),
     }
@@ -324,7 +326,7 @@ pub fn read_range(path: impl AsRef<Path>, offset: u64, len: u32) -> io::Result<(
     use std::io::{Read, Seek};
     let path = path.as_ref();
     let len = len.min(remote::MAX_READ);
-    if let Some(at) = locate(path) {
+    if let Some(at) = route(path)? {
         return remote::connection(&at.target)?.read_range(&at.path, offset, len);
     }
     let mut file = std::fs::File::open(path)?;
@@ -343,7 +345,7 @@ pub fn read_range(path: impl AsRef<Path>, offset: u64, len: u32) -> io::Result<(
 /// 与 `std::fs::read_to_string` 相同；`path` 是虚拟路径时还有连接的错误，见本模块的说明。
 pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
     let path = path.as_ref();
-    match locate(path) {
+    match route(path)? {
         None => std::fs::read_to_string(path),
         Some(at) => {
             let bytes = remote::connection(&at.target)?.read(&at.path)?;
@@ -359,7 +361,7 @@ pub fn read_to_string(path: impl AsRef<Path>) -> io::Result<String> {
 /// 与 `std::fs::read_link` 相同。`path` 是虚拟路径时，结果是远端的目标原样的写法，不是虚拟路径。
 pub fn read_link(path: impl AsRef<Path>) -> io::Result<PathBuf> {
     let path = path.as_ref();
-    match locate(path) {
+    match route(path)? {
         None => std::fs::read_link(path),
         Some(at) => {
             let target = remote::connection(&at.target)?.read_link(&at.path)?;

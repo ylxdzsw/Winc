@@ -215,13 +215,8 @@ impl App {
                         self.pick(Pick::WslFolder(distro.clone()));
                     }
                 }
-                MenuCommand::RemoteConnect | MenuCommand::RemoteOther => self.open_remote_picker(),
+                MenuCommand::RemoteConnect => self.open_remote_picker(),
                 MenuCommand::RemoteDisconnect => self.remote_disconnect(),
-                MenuCommand::RemoteHost(i) => {
-                    if let Some(host) = crate::app::remote::hosts().get(i) {
-                        self.browse_remote_host(host);
-                    }
-                }
                 MenuCommand::CloseFolder | MenuCommand::CloseProject => self.close_folder(),
                 _ => {}
             },
@@ -322,13 +317,6 @@ impl App {
                     && let Some(&choice) = winc_config::PullMode::ALL.get(i)
                 {
                     self.set_pull_mode(choice);
-                }
-            }
-            MenuTarget::AiProtocol => {
-                if let MenuCommand::AiProtocol(i) = command
-                    && let Some(&choice) = winc_config::AiProtocol::ALL.get(i)
-                {
-                    self.set_ai_protocol(choice);
                 }
             }
             MenuTarget::VimKey(c) => {

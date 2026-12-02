@@ -231,10 +231,7 @@ impl Workspace {
             },
             Some(at) => {
                 let name = if at.path == b"/" { "/" } else { &name };
-                match at.target.connector_name() {
-                    Some(machine) => format!("{name} [Connector: {machine}]"),
-                    None => format!("{name} [SSH: {}]", at.target.as_str()),
-                }
+                format!("{name} [Connector: {}]", at.target.connector_name())
             }
         };
 

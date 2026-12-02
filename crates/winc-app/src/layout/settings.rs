@@ -279,24 +279,10 @@ pub enum Setting {
     FindInFiles,
     /// `git` 程序的路径（`git.path`）；未设置时在 `PATH` 里查找。
     GitPath,
-    /// 是否在提交视图中用模型生成提交信息（`git.generateCommitMessage`）。
-    GitGenerateCommitMessage,
-    /// 模型服务的地址（`ai.baseUrl`）；未设置时使用协议的官方地址。
-    AiBaseUrl,
-    /// 模型服务的密钥（`ai.apiKey`）。
-    AiApiKey,
-    /// 模型服务的接口协议（`ai.protocol`）。
-    AiProtocol,
-    /// 调用的模型（`ai.model`）；未设置时无法调用模型。
-    AiModel,
-    /// 等待模型响应的最长时间（`ai.timeout`，秒）。
-    AiTimeout,
     /// 终端模块的开关。
     TerminalModule,
     /// 远程模块的开关。
     RemoteModule,
-    /// 允许记住远程连接的 SSH 登录密码（`remote.rememberPasswords`）。
-    RemoteRememberPasswords,
     /// 资源管理器的右键菜单（Windows），记在注册表里。
     ExplorerMenu,
     /// 把 Winc 列为各文件类型的候选程序（Windows 上由安装程序装在当前用户之下时）。
@@ -456,15 +442,8 @@ impl Setting {
             S::GitScanDepth => "git.repositoryScanDepth",
             S::GitPullMode => "git.pull",
             S::GitPath => "git.path",
-            S::GitGenerateCommitMessage => "git.generateCommitMessage",
-            S::AiBaseUrl => "ai.baseUrl",
-            S::AiApiKey => "ai.apiKey",
-            S::AiProtocol => "ai.protocol",
-            S::AiModel => "ai.model",
-            S::AiTimeout => "ai.timeout",
             S::TerminalModule => "terminal.enabled",
             S::RemoteModule => "remote.enabled",
-            S::RemoteRememberPasswords => "remote.rememberPasswords",
             S::GitTree | S::FormatCommand(_) | S::FixCommand(_) | S::AddLanguage => return None,
             // 各键的归属合在 `vim.handleKeys` 一项中，逐键改写和恢复默认。
             S::VimKey(_) => return None,
@@ -594,16 +573,9 @@ impl Setting {
             Setting::GitScanDepth => t!("settings-git-scan-depth"),
             Setting::GitPullMode => t!("settings-git-pull"),
             Setting::GitPath => t!("settings-git-path"),
-            Setting::GitGenerateCommitMessage => t!("settings-git-generate-commit-message"),
-            Setting::AiBaseUrl => t!("settings-ai-base-url"),
-            Setting::AiApiKey => t!("settings-ai-api-key"),
-            Setting::AiProtocol => t!("settings-ai-protocol"),
-            Setting::AiModel => t!("settings-ai-model"),
-            Setting::AiTimeout => t!("settings-ai-timeout"),
             Setting::LatexPath => t!("settings-latex-path"),
             Setting::TerminalModule => t!("settings-terminal-module"),
             Setting::RemoteModule => t!("settings-remote-module"),
-            Setting::RemoteRememberPasswords => t!("settings-remote-remember-passwords"),
             Setting::ExplorerMenu => t!("settings-explorer-menu"),
             Setting::FileAssociations => t!("settings-file-associations"),
             Setting::ExportSettings => t!("settings-export"),
@@ -703,7 +675,6 @@ impl Setting {
             Setting::SkipOnSave => Some(t!("settings-skip-on-save-desc")),
             Setting::GitModule => Some(t!("settings-git-module-desc")),
             Setting::RemoteModule => Some(t!("settings-remote-module-desc")),
-            Setting::RemoteRememberPasswords => Some(t!("settings-remote-remember-passwords-desc")),
             Setting::ExplorerMenu => Some(t!("settings-explorer-menu-desc")),
             Setting::FileAssociations => Some(t!("settings-file-associations-desc")),
             Setting::ExportSettings => Some(t!("settings-export-desc")),
@@ -724,14 +695,6 @@ impl Setting {
             Setting::GitScanDepth => Some(t!("settings-git-scan-depth-desc")),
             Setting::GitPullMode => Some(t!("settings-git-pull-desc")),
             Setting::GitPath => Some(t!("settings-git-path-desc")),
-            Setting::GitGenerateCommitMessage => {
-                Some(t!("settings-git-generate-commit-message-desc"))
-            }
-            Setting::AiBaseUrl => Some(t!("settings-ai-base-url-desc")),
-            Setting::AiApiKey => Some(t!("settings-ai-api-key-desc")),
-            Setting::AiProtocol => Some(t!("settings-ai-protocol-desc")),
-            Setting::AiModel => Some(t!("settings-ai-model-desc")),
-            Setting::AiTimeout => Some(t!("settings-ai-timeout-desc")),
             Setting::LatexPath => Some(t!("settings-latex-path-desc")),
             Setting::TerminalShell => Some(t!("settings-terminal-shell-desc")),
             Setting::TerminalCursorStyle => Some(t!("settings-terminal-cursor-style-desc")),
@@ -768,8 +731,7 @@ impl Setting {
             | Setting::TerminalFontWeight
             | Setting::MarkdownSize
             | Setting::TabWidth
-            | Setting::GitScanDepth
-            | Setting::AiTimeout => SettingControl::Stepper,
+            | Setting::GitScanDepth => SettingControl::Stepper,
             Setting::Theme => SettingControl::Themes,
             Setting::LightTheme | Setting::DarkTheme => SettingControl::ThemeList,
             Setting::SystemTitleBar
@@ -826,12 +788,10 @@ impl Setting {
             | Setting::GitTree
             | Setting::GitStagingArea
             | Setting::GitCombinedDiff
-            | Setting::GitGenerateCommitMessage
             | Setting::ExplorerMenu
             | Setting::FileAssociations
             | Setting::TerminalModule
             | Setting::RemoteModule
-            | Setting::RemoteRememberPasswords
             | Setting::TerminalCursorBlinking
             | Setting::TerminalCopyOnSelect
             | Setting::TerminalConfirmClose
@@ -843,10 +803,7 @@ impl Setting {
             | Setting::TerminalShell
             | Setting::GitPath
             | Setting::LatexPath
-            | Setting::EditorRulers
-            | Setting::AiBaseUrl
-            | Setting::AiModel
-            | Setting::AiApiKey => SettingControl::Command,
+            | Setting::EditorRulers => SettingControl::Command,
             Setting::SkipOnSave
             | Setting::Language
             | Setting::BackgroundImage
@@ -871,7 +828,6 @@ impl Setting {
             | Setting::GitOpenWorktree
             | Setting::GitLogPlacement
             | Setting::GitPullMode
-            | Setting::AiProtocol
             | Setting::Keymap => SettingControl::Choice,
             Setting::AddLanguage | Setting::AddFixLanguage | Setting::NewTheme(_) => {
                 SettingControl::Action
@@ -890,19 +846,11 @@ impl Setting {
 }
 
 impl Setting {
-    /// 是否为填写的文本（程序路径、接口地址、模型名、密钥）：没有可选的菜单，始终绘制为输入框。
+    /// 是否为填写的文本（程序路径、参考线列号）：没有可选的菜单，始终绘制为输入框。
     pub fn is_text_field(self) -> bool {
         matches!(
             self,
             Setting::GitPath | Setting::LatexPath | Setting::EditorRulers
-        ) || self.is_ai_text()
-    }
-
-    /// 是否为调用模型的一项文本设置：接口地址、模型名或密钥。
-    pub fn is_ai_text(self) -> bool {
-        matches!(
-            self,
-            Setting::AiBaseUrl | Setting::AiModel | Setting::AiApiKey
         )
     }
 }
@@ -1025,8 +973,6 @@ pub struct SettingsView<'a> {
     pub terminal: f32,
     /// 分类栏中「Git」一项的显示比例，同 [`Self::terminal`]。
     pub git: f32,
-    /// 分类栏中「远程」一项的显示比例，同 [`Self::terminal`]。
-    pub remote: f32,
     /// 正在输入的设置项：输入格式化命令时换成更宽的输入框。
     pub editing: Option<Setting>,
     /// 正文的滚动量（像素）。
@@ -1161,7 +1107,6 @@ impl SettingsLayout {
             listed,
             terminal,
             git,
-            remote,
             editing,
             scroll,
             offset,
@@ -1185,7 +1130,6 @@ impl SettingsLayout {
                 let share = match page {
                     SettingsPage::Terminal => terminal,
                     SettingsPage::Git => git,
-                    SettingsPage::Remote => remote,
                     _ => 1.0,
                 };
                 let h = SETTINGS_NAV_ROW * share;
@@ -1224,7 +1168,6 @@ impl SettingsLayout {
             let modules = Modules {
                 git: git > 0.0,
                 terminal: terminal > 0.0,
-                remote: remote > 0.0,
             };
             search_sections(query, listed, modules)
         } else {

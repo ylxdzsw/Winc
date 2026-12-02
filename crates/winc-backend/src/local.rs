@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 ///
 /// 改名失败（Windows 上重试和移开都不行）时返回对应的 `std::io::Error`。
 pub fn replace_file(temp: &Path, path: &Path) -> std::io::Result<()> {
+    crate::ensure_local(temp)?;
+    crate::ensure_local(path)?;
     let mut tries = 0;
     loop {
         match std::fs::rename(temp, path) {
@@ -110,6 +112,7 @@ pub fn create_temporary(
     /// 临时文件名里 `name` 最多占的字节数：255 减去前后加上的 27 字节。
     const NAME_BYTES: usize = 255 - 27;
 
+    crate::ensure_local(dir)?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

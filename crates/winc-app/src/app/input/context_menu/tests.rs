@@ -281,27 +281,20 @@ fn local_only_items_are_left_out_for_remote_files() {
     ];
     for menu in menus {
         let before = items(&menu);
-        for terminal in [false, true] {
-            let kept = without_local_only(menu.clone(), terminal, false);
-            let after = items(&kept);
-            assert!(!after.contains(&Reveal), "{after:?}");
-            assert_eq!(
-                after.contains(&OpenInTerminal),
-                terminal && before.contains(&OpenInTerminal)
-            );
-            let expected: Vec<_> = (before.iter())
-                .filter(|c| **c != Reveal && (terminal || **c != OpenInTerminal))
-                .cloned()
-                .collect();
-            assert_eq!(after, expected);
-            assert!(tidy(&kept), "{kept:?}");
-        }
+        let kept = without_local_only(menu.clone(), false);
+        let expected: Vec<_> = before
+            .iter()
+            .filter(|c| !matches!(c, Reveal | OpenInTerminal))
+            .cloned()
+            .collect();
+        assert_eq!(items(&kept), expected);
+        assert!(tidy(&kept));
         // 挂载在本机的目录（`remote.localFolders`）之内：「在文件管理器中显示」保留。
-        let mounted = items(&without_local_only(menu.clone(), true, true));
+        let mounted = items(&without_local_only(menu.clone(), true));
         assert_eq!(mounted.contains(&Reveal), before.contains(&Reveal));
         // 应用内的定位不受影响。
         if before.contains(&RevealInTree) {
-            assert!(items(&without_local_only(menu, false, false)).contains(&RevealInTree));
+            assert!(items(&without_local_only(menu, false)).contains(&RevealInTree));
         }
     }
 }

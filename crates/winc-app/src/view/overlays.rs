@@ -393,10 +393,7 @@ pub(super) fn draw_picker(app: &mut App, frame: &mut Frame<'_>) {
     ) {
         t!("workspace-connector-placeholder")
     } else if app.overlays.picker.remote.is_some() {
-        match app.remote_picker_host() {
-            Some(_) => t!("workspace-picker-remote-folders-placeholder"),
-            None => t!("workspace-picker-remote-hosts-placeholder"),
-        }
+        t!("workspace-picker-remote-folders-placeholder")
     } else if let Some(list) = &app.overlays.picker.vim_list {
         match list.kind {
             winc_vim::Listing::Registers => t!("workspace-picker-vim-registers"),
@@ -436,7 +433,7 @@ pub(super) fn draw_picker(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
     if app.overlays.picker.remote.is_some() {
-        app.hits.picker_parts = draw_remote_rows(app, frame, &parts);
+        draw_remote_rows(app, frame, &parts);
         return;
     }
     if app.overlays.picker.vim_list.is_some() {
@@ -583,20 +580,13 @@ pub(super) fn draw_picker(app: &mut App, frame: &mut Frame<'_>) {
 
 /// 绘制连接远端主机的选择面板：图标、名字，其后是淡色的说明；各行之后（没有行时在第一行的
 /// 位置）是正在读取、读取失败或没有匹配项的说明。
-///
-/// 返回各行行尾「✕」的矩形。
-fn draw_remote_rows(
-    app: &App,
-    frame: &mut Frame<'_>,
-    parts: &PickerParts,
-) -> Vec<(Rect, PickerPart)> {
+fn draw_remote_rows(app: &App, frame: &mut Frame<'_>, parts: &PickerParts) {
     use crate::app::remote::picker::RowIcon;
 
     let p = &*app.palette;
     let list = parts.list;
-    let mut hits = Vec::new();
     let Some(rows) = app.overlays.picker.remote.as_ref().map(|shown| &shown.rows) else {
-        return hits;
+        return;
     };
     let scroll = drawn_scroll(app.overlays.picker.scroll);
     let count = app.overlays.picker.hits.len();
@@ -606,12 +596,8 @@ fn draw_remote_rows(
         };
         let row = parts.row(i, scroll);
         let clip = row.intersect(list);
-        let forget = PickerPart::ForgetRemote(i);
         let selected = i == app.overlays.picker.selected;
         draw_pick_row(app, frame, row, i, clip);
-        if !selected && app.pointer.hover == Hover::PickerPart(forget) {
-            frame.rect_clipped(row.inset(6.0, 1.0), RADIUS_ROW, p.hover, clip);
-        }
         let cy = icon_center_y(app, row, app.fonts.ui);
         // 各种图标的中心与文件图标的中心对齐。
         let middle = row.x + PICKER_ICON_X + icons::FILE_WIDTH / 2.0;
@@ -636,25 +622,7 @@ fn draw_remote_rows(
             p.text,
             clip,
         );
-        // 可以移除的行在行尾有「✕」，只在选中或悬停时显示，位置同最近目录面板中的一样。
         let mut right = row.right() - 14.0;
-        if item.removable {
-            let close = Rect::new(
-                row.right() - 8.0 - BUTTON_SMALL,
-                row.y + 2.0,
-                BUTTON_SMALL,
-                row.h - 4.0,
-            );
-            let hovered = matches!(app.pointer.hover,
-                Hover::PickerRow(r) | Hover::PickerPart(PickerPart::ForgetRemote(r)) if r == i);
-            if selected || hovered {
-                let over = app.pointer.hover == Hover::PickerPart(forget);
-                draw_button(frame, p, close, clip, over, false);
-                icons::close(frame, center(close), 6.5, p.text_muted, clip);
-                hits.push((close, forget));
-            }
-            right = close.x - 8.0;
-        }
         // 选中的一行在右端提示可用的按键，说明文字让出相应的位置。
         if let Some(hint) = item.hint().filter(|_| selected) {
             right -= frame.measure(Font::ui(app.fonts.ui_small), hint);
@@ -682,7 +650,6 @@ fn draw_remote_rows(
             );
         }
     }
-    hits
 }
 
 /// 绘制 Vim 模式的寄存器、标记或文档的列表：名字，其后是淡色的内容预览。

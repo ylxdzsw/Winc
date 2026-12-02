@@ -105,7 +105,6 @@ fn draw_card(app: &mut App, frame: &mut Frame<'_>, layout: &DialogLayout) {
         ),
         FormKind::Question(..)
         | FormKind::Remote { .. }
-        | FormKind::Connect
         | FormKind::ConnectorToken { .. }
         | FormKind::GoToRevision
         | FormKind::CompareRevision { .. }
@@ -345,22 +344,12 @@ fn draw_question(app: &mut App, frame: &mut Frame<'_>, layout: &DialogLayout) {
     let fields = [
         (layout.branch, DialogPart::Branch),
         (layout.second, DialogPart::Second),
-        (layout.third, DialogPart::Third),
     ];
     for (input, (rect, part)) in view.inputs.iter().zip(fields) {
         draw_field(app, frame, rect, part, &plan, input.placeholder);
     }
     for &(_, row) in &layout.options {
         draw_check_option(app, frame, row, t!("git-question-remember"), remember);
-    }
-    // 密钥文件右端选文件的按钮，样子同「位置」右端的目录按钮。
-    if let Some(choose) = layout.choose {
-        if hover == Some(DialogPart::Change) {
-            frame.rounded(choose, RADIUS_ROW - 2.0, p.hover);
-        }
-        let (cx, cy) = center(choose);
-        let at = ((cx - 7.5).round(), (cy - 6.0).round());
-        icons::folder(frame, at, false, p.text_dim, card);
     }
     draw_action(
         app,
@@ -385,7 +374,6 @@ fn draw_question(app: &mut App, frame: &mut Frame<'_>, layout: &DialogLayout) {
         draw_error(app, frame, layout, &error);
     }
     let ring = match focus {
-        DialogPart::Change => layout.choose,
         DialogPart::Cancel => Some(layout.cancel),
         DialogPart::Confirm => Some(layout.confirm),
         DialogPart::Checkout => (layout.options.first())
@@ -904,15 +892,10 @@ fn draw_field(
         focused,
         focused && part == DialogPart::Branch && plan.problem.is_some(),
     );
-    // 右端有选择按钮的输入框，文字让出按钮的位置。
-    let button = (app.dialog_layout().choose).filter(|_| part == DialogPart::Third);
     let Some(mut dialog) = app.overlays.form_dialog.take() else {
         return;
     };
     let mut area = rect.inset(DIALOG_FIELD_INSET, 0.0);
-    if let Some(button) = button {
-        area.w = (button.x - 8.0 - area.x).max(0.0);
-    }
     // 原因只写在第一个输入框里，第二个输入框留给输入的内容。
     if let Some(problem) = plan.problem.as_ref().filter(|_| part == DialogPart::Branch) {
         let size = app.fonts.ui_small;
@@ -923,7 +906,6 @@ fn draw_field(
     }
     let field = match part {
         DialogPart::Second => &mut dialog.second,
-        DialogPart::Third => &mut dialog.third,
         _ => &mut dialog.name,
     };
     let caret = draw_bar_field(app, frame, area, field, placeholder, focused);

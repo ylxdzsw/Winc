@@ -15,7 +15,7 @@ pub enum StartAction {
     Open,
     /// 打开目录（`Ctrl+K Ctrl+O`）；只在选择器不能同时选文件和目录的平台上显示。
     OpenFolder,
-    /// 连接到 SSH 主机；只在远程模块开着时显示。
+    /// 连接到 Connector 计算机；只在远程模块开着时显示。
     Remote,
     /// 打开最近列表中的目录，参数为列表下标（从 0 起）。
     Recent(usize),

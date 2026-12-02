@@ -10,7 +10,6 @@ mod discover;
 mod history;
 mod locate;
 mod pathspec;
-mod pending;
 
 fn root() -> PathBuf {
     PathBuf::from("/repo")
@@ -771,7 +770,7 @@ fn risks_follow_the_configured_hooks_path() {
 /// 路径，被当成仓库的钩子，提交、切换分支都要求先信任。路径按仓库所在系统的写法解析。
 #[test]
 fn hooks_paths_of_a_remote_repository_use_its_system_paths() {
-    let target = winc_backend::Target::new("dev").unwrap();
+    let target = winc_backend::Target::connector("dev").unwrap();
     let at = |path: &str| winc_backend::virtual_path(&target, path.as_bytes());
     let root = at("/home/dev/repo");
     let hooks = |out: &[u8]| hooks_dir(out, &root, None, None);

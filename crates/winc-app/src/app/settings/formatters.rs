@@ -483,7 +483,6 @@ impl App {
             | Setting::GitOpenWorktree
             | Setting::GitLogPlacement
             | Setting::GitPullMode
-            | Setting::AiProtocol
             | Setting::DropFolder
             | Setting::FindInFiles
             | Setting::AutoSave
@@ -511,7 +510,6 @@ impl App {
                     Setting::VimKey(c) => MenuTarget::VimKey(c),
                     Setting::GitOpenWorktree => MenuTarget::OpenWorktree,
                     Setting::GitPullMode => MenuTarget::PullMode,
-                    Setting::AiProtocol => MenuTarget::AiProtocol,
                     Setting::GitLogPlacement => MenuTarget::LogPlacement,
                     Setting::DropFolder => MenuTarget::DropFolder,
                     Setting::FindInFiles => MenuTarget::SearchStyle,

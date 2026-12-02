@@ -1008,10 +1008,7 @@ pub(in crate::view) fn tooltip(app: &App) -> Option<(Rect, String)> {
                 .map(|location| location.target);
             let label = match host {
                 Some(target) => {
-                    let (protocol, host) = match target.connector_name() {
-                        Some(name) => ("Connector", name),
-                        None => ("SSH", target.as_str()),
-                    };
+                    let (protocol, host) = ("Connector", target.connector_name());
                     if !winc_backend::remote::is_connected(&target) {
                         t!(
                             "workspace-remote-status-lost",

@@ -12,7 +12,6 @@ use winc_backend::fs;
 use winc_i18n::t;
 
 use super::editor::path_text;
-use super::upload::write_new;
 use super::*;
 use crate::app::NoticeKind;
 use crate::app::editor::clipboard::ClipImage;
@@ -124,6 +123,22 @@ pub(super) fn save(dir: &Path, image: ClipImage) -> io::Result<PathBuf> {
     remove_old(dir, now.checked_sub(KEEP).unwrap_or(UNIX_EPOCH));
     let stamp = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
     write_new(dir, stamp, "paste.png", &png)
+}
+
+fn write_new(dir: &Path, stamp: u128, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    let mut n = 0;
+    loop {
+        let file = match n {
+            0 => format!("{stamp}-{name}"),
+            n => format!("{stamp}-{n}-{name}"),
+        };
+        let path = winc_backend::join(dir, &file);
+        match winc_backend::fs::create_new(&path, bytes) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && n < 100 => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// 删去 `dir` 中修改时间早于 `before` 的 PNG 文件；读不到的目录和删不掉的文件跳过。

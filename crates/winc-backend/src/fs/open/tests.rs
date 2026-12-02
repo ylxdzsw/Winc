@@ -77,7 +77,10 @@ fn handles_read_at_offsets_and_keep_the_file_they_opened() {
 
 #[test]
 fn virtual_paths_need_a_connection() {
-    let file = virtual_path(&Target::new("unconnected-open").unwrap(), b"/etc/hosts");
+    let file = virtual_path(
+        &Target::connector("unconnected-open").unwrap(),
+        b"/etc/hosts",
+    );
     assert_eq!(
         open(&file, 16).err().unwrap().kind(),
         io::ErrorKind::NotConnected

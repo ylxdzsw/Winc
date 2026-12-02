@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::Kind;
-use crate::{locate, remote};
+use crate::path::route;
+use crate::remote;
 
 /// 目录中的一项。
 #[derive(Debug, Clone)]
@@ -73,7 +74,7 @@ impl Iterator for ReadDir {
 /// 与 `std::fs::read_dir` 相同；`path` 是虚拟路径时还有连接的错误，见 [`fs`](crate::fs) 的说明。
 pub fn read_dir(path: impl AsRef<Path>) -> io::Result<ReadDir> {
     let path = path.as_ref();
-    let entries = match locate(path) {
+    let entries = match route(path)? {
         None => Entries::Local(Box::new(std::fs::read_dir(path)?)),
         Some(at) => {
             let entries = remote::connection(&at.target)?.read_dir(&at.path)?;

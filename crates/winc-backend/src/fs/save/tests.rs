@@ -200,7 +200,10 @@ fn the_in_place_preference_and_the_callback_apply_to_existing_files_only() {
 
 #[test]
 fn virtual_paths_need_a_connection() {
-    let file = virtual_path(&Target::new("unconnected-save").unwrap(), b"/tmp/note.txt");
+    let file = virtual_path(
+        &Target::connector("unconnected-save").unwrap(),
+        b"/tmp/note.txt",
+    );
     let error = save(&file, &in_memory(), |out| out.write_all(b"x")).unwrap_err();
     let SaveError::Io(error) = error else {
         panic!("{error}");

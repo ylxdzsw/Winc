@@ -11,7 +11,8 @@ mod tests;
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use crate::{locate, remote};
+use crate::path::route;
+use crate::remote;
 
 /// 创建目录 `path`；上级目录必须已存在。
 ///
@@ -20,7 +21,7 @@ use crate::{locate, remote};
 /// 与 `std::fs::create_dir` 相同。
 pub fn create_dir(path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
-    match locate(path) {
+    match route(path)? {
         None => std::fs::create_dir(path),
         Some(at) => remote::connection(&at.target)?.create_dir(&at.path, false),
     }
@@ -33,7 +34,7 @@ pub fn create_dir(path: impl AsRef<Path>) -> io::Result<()> {
 /// 与 `std::fs::create_dir_all` 相同。
 pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
-    match locate(path) {
+    match route(path)? {
         None => std::fs::create_dir_all(path),
         Some(at) => remote::connection(&at.target)?.create_dir(&at.path, true),
     }
@@ -48,7 +49,7 @@ pub fn create_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
 /// `path` 已存在时返回 [`io::ErrorKind::AlreadyExists`]；其余与创建和写入文件相同。
 pub fn create_new(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
     let path = path.as_ref();
-    if let Some(at) = locate(path) {
+    if let Some(at) = route(path)? {
         return remote::connection(&at.target)?.create_new(&at.path, contents);
     }
     let mut file = std::fs::OpenOptions::new()
@@ -71,7 +72,7 @@ pub fn create_new(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
 /// 与 `std::fs::write` 相同。
 pub fn write(path: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let path = path.as_ref();
-    match locate(path) {
+    match route(path)? {
         None => std::fs::write(path, contents),
         Some(at) => remote::connection(&at.target)?.write(&at.path, contents.as_ref()),
     }
@@ -114,7 +115,7 @@ pub fn copy_watched(
     watch: &dyn Fn(u64) -> bool,
 ) -> io::Result<u64> {
     let (from, to) = (from.as_ref(), to.as_ref());
-    if crosses(from, to) {
+    if crosses(from, to)? {
         return transfer(from, to, watch);
     }
     if !watch(0) {
@@ -129,9 +130,9 @@ pub fn copy_watched(
 }
 
 /// 是否 `from` 与 `to` 不在同一台机器上。
-fn crosses(from: &Path, to: &Path) -> bool {
-    let host = |path| locate(path).map(|at| at.target);
-    host(from) != host(to)
+fn crosses(from: &Path, to: &Path) -> io::Result<bool> {
+    let host = |path| route(path).map(|at| at.map(|at| at.target));
+    Ok(host(from)? != host(to)?)
 }
 
 /// 把 `from` 的内容经本进程传到另一台机器上的 `to`，返回传输的字节数。
@@ -185,7 +186,7 @@ fn transfer(from: &Path, to: &Path, watch: &dyn Fn(u64) -> bool) -> io::Result<u
 /// 与 `std::fs::set_permissions` 相同。
 pub fn set_mode(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
     let (path, mode) = (path.as_ref(), mode & 0o7777);
-    if let Some(at) = locate(path) {
+    if let Some(at) = route(path)? {
         return remote::connection(&at.target)?.set_mode(&at.path, mode);
     }
     #[cfg(unix)]
@@ -196,7 +197,7 @@ pub fn set_mode(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
 
 /// 创建指向 `target` 的符号链接 `link`；`target` 原样写入，不解析。
 fn symlink(target: &Path, link: &Path) -> io::Result<()> {
-    if let Some(at) = locate(link) {
+    if let Some(at) = route(link)? {
         let target = target.as_os_str().as_encoded_bytes();
         return remote::connection(&at.target)?.symlink(target, &at.path);
     }
@@ -219,7 +220,7 @@ fn symlink(target: &Path, link: &Path) -> io::Result<()> {
 /// 读取或创建链接失败时返回对应的 `io::Error`。
 pub fn copy_symlink(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
     let (from, to) = (from.as_ref(), to.as_ref());
-    if crosses(from, to) {
+    if crosses(from, to)? {
         return symlink(&super::read_link(from)?, to);
     }
     if let Some((connection, from, to)) = remote::pair(from, to)? {
@@ -243,7 +244,7 @@ pub fn copy_symlink(from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<
 /// 与 `std::fs::remove_file` 相同。
 pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
-    match locate(path) {
+    match route(path)? {
         None => std::fs::remove_file(path),
         Some(at) => remote::connection(&at.target)?.remove_file(&at.path),
     }
@@ -257,7 +258,7 @@ pub fn remove_file(path: impl AsRef<Path>) -> io::Result<()> {
 /// 部分不恢复。
 pub fn remove_all(path: impl AsRef<Path>) -> io::Result<()> {
     let path = path.as_ref();
-    match locate(path) {
+    match route(path)? {
         None if std::fs::symlink_metadata(path)?.is_dir() => std::fs::remove_dir_all(path),
         None => std::fs::remove_file(path),
         Some(at) => remote::connection(&at.target)?.remove_all(&at.path),

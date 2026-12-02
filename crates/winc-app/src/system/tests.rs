@@ -24,7 +24,7 @@ fn only_web_and_mail_links_go_to_the_system() {
 
 #[test]
 fn files_on_a_remote_host_are_not_handed_to_local_programs() {
-    let target = winc_backend::Target::new("devbox").unwrap();
+    let target = winc_backend::Target::connector("devbox").unwrap();
     let file = winc_backend::virtual_path(&target, b"/home/alice/notes.md");
     let refused = |result: io::Result<()>| {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Unsupported);
@@ -62,7 +62,7 @@ fn folders_without_a_trash_are_deleted_for_good() {
     assert!(has_no_trash(distro, true));
     assert!(!has_no_trash(distro, false));
     assert!(!has_no_trash(Path::new(r"C:\code\a.txt"), true));
-    let target = winc_backend::Target::new("me@no-trash").unwrap();
+    let target = winc_backend::Target::connector("no-trash").unwrap();
     assert!(has_no_trash(
         &winc_backend::virtual_path(&target, b"/srv/a"),
         false

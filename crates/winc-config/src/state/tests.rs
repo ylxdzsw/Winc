@@ -3,6 +3,15 @@
 use super::*;
 
 #[test]
+fn legacy_ssh_workspaces_are_not_offered_or_restored() {
+    let state = State::parse(
+        r#"{"recent":["ssh://box/work","local"],"recentFiles":["ssh://box/file"],"otherWindows":["ssh://box/work"],"last":"ssh://box/work","session":{"folder":"ssh://box/work"}}"#,
+    );
+    assert_eq!(state.recent, [PathBuf::from("local")]);
+    assert!(state.recent_files.is_empty() && state.others.is_empty() && state.last.is_none());
+}
+
+#[test]
 fn several_windows_keep_each_others_changes() {
     let dir = std::env::temp_dir().join(format!("winc-state-merge-{}", std::process::id()));
     let path = dir.join("state.json");
@@ -226,24 +235,9 @@ fn sample() -> State {
         tool_choices: vec![(PathBuf::from("/a/项目"), true)],
         approved_commands: vec![(PathBuf::from("/a/项目/.winc"), "rustfmt \"$FILE\"".into())],
         trusted_repos: vec![(PathBuf::from("/a/项目"), u64::MAX - 1)],
-        remote_keys: Vec::new(),
     };
-    state.set_remote_key("me@devbox:2200", "~/.ssh/工作 key");
-    state.set_remote_key("build", "/keys/build");
     state.assign_badges();
     state
-}
-
-#[test]
-fn a_key_file_is_kept_per_remote_host_until_cleared() {
-    let mut state = sample();
-    assert_eq!(state.remote_key("build"), Some("/keys/build"));
-    assert_eq!(state.remote_key("me@devbox"), None);
-    state.set_remote_key("build", "/keys/other");
-    assert_eq!(state.remote_key("build"), Some("/keys/other"));
-    state.set_remote_key("build", "");
-    assert_eq!(state.remote_key("build"), None);
-    assert_eq!(state.remote_key("me@devbox:2200"), Some("~/.ssh/工作 key"));
 }
 
 #[test]

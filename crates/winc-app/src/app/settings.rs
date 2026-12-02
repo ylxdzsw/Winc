@@ -436,7 +436,6 @@ impl App {
                 .terminal
                 .share(self.terminal_enabled()),
             git: self.motion.module_fx.git.share(self.git_enabled()),
-            remote: self.motion.module_fx.remote.share(self.remote_enabled()),
             editing: self.settings.editing.as_ref().map(|(s, _)| *s),
             scroll: self.settings.scroll,
             offset: self.settings.offset,
@@ -454,7 +453,6 @@ impl App {
         crate::layout::Modules {
             git: self.git_enabled(),
             terminal: self.terminal_enabled(),
-            remote: self.remote_enabled(),
         }
     }
 
@@ -842,14 +840,9 @@ impl App {
             None if setting == Setting::GitPath => self.config.git_path.clone(),
             None if setting == Setting::LatexPath => self.config.latex_path.clone(),
             None if setting == Setting::EditorRulers => rulers_text(&self.config.editor_rulers),
-            None if setting.is_ai_text() => ai_text(&mut self.config, setting).clone(),
             None => self.font_setting(setting).clone(),
         };
-        // 输入密钥时同样以圆点代替明文。
-        let mut field = match setting {
-            Setting::AiApiKey => TextField::masked(),
-            _ => TextField::default(),
-        };
+        let mut field = TextField::default();
         field.set_text(current.as_deref().unwrap_or(""));
         field.select_all();
 
@@ -983,18 +976,6 @@ impl App {
                 self.set_latex_path(value);
             }
             None if setting == Setting::EditorRulers => self.settings_commit_rulers(value),
-            None if setting.is_ai_text() => {
-                self.settings.editing = None;
-                self.settings.editing_original = None;
-                self.settings.error = None;
-                self.focus = Focus::Settings;
-                let field = ai_text(&mut self.config, setting);
-                if *field != value {
-                    *field = value;
-                    self.save_config();
-                }
-                self.request_redraw();
-            }
             None => self.settings_commit_font(setting, value),
         }
     }
@@ -1281,13 +1262,6 @@ impl App {
         self.request_redraw();
     }
 
-    /// 设置调用模型的接口协议。
-    pub(in crate::app) fn set_ai_protocol(&mut self, choice: winc_config::AiProtocol) {
-        self.config.ai_protocol = Some(choice);
-        self.save_config();
-        self.request_redraw();
-    }
-
     /// 设置 Vim 模式下无名寄存器与系统剪贴板的同步方式。
     pub(in crate::app) fn set_vim_clipboard(&mut self, choice: winc_config::VimClipboard) {
         self.config.vim_clipboard = Some(choice);
@@ -1417,16 +1391,6 @@ pub(crate) struct Store {
     pub(crate) state_requests: u64,
     /// 配置的版本号：本窗口每写入一次配置文件加 1，应用层据此把新配置发给其他窗口。
     pub(crate) config_rev: u64,
-}
-
-/// 返回调用模型的一项文本设置（接口地址、模型名或密钥）在配置中的值；`setting` 须满足
-/// [`Setting::is_ai_text`]。
-fn ai_text(config: &mut Config, setting: Setting) -> &mut Option<String> {
-    match setting {
-        Setting::AiBaseUrl => &mut config.ai_base_url,
-        Setting::AiModel => &mut config.ai_model,
-        _ => &mut config.ai_api_key,
-    }
 }
 
 /// 返回设置中显示的长行参考线的列号，例如「80, 120」；未设置参考线时返回 `None`。

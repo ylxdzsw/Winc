@@ -137,15 +137,9 @@ fn vs_code_folders_may_be_uris() {
     }"#;
     let folders = parse_project(text, Path::new("/work")).unwrap();
     let paths: Vec<_> = folders.iter().map(|f| f.path.clone()).collect();
-    let devbox = winc_backend::Target::new("devbox").unwrap();
-    let remote = winc_backend::virtual_path(&devbox, b"/srv/app");
     assert_eq!(
         paths,
-        [
-            PathBuf::from("/work/app"),
-            PathBuf::from("/work/文档"),
-            remote
-        ]
+        [PathBuf::from("/work/app"), PathBuf::from("/work/文档")]
     );
     assert_eq!(folders[1].name.as_deref(), Some("Docs"));
     assert_eq!(
@@ -168,12 +162,15 @@ fn folders_of_a_remote_project_stay_on_its_host() {
             { "path": "./project1" },
             { "path": "../shared" },
             { "path": "/home/user/project2" },
-            { "host": "other", "path": "/srv/app" },
+            { "host": "connector+other", "path": "/srv/app" },
+            { "host": "other", "path": "/must-not-open" },
+            { "path": "ssh://devbox/must-not-open" },
+            { "path": "/dev/null/winc-remote:other/must-not-open" },
             { "uri": "file:///work/app" },
         ],
     }"#;
-    let devbox = winc_backend::Target::new("devbox").unwrap();
-    let other = winc_backend::Target::new("other").unwrap();
+    let devbox = winc_backend::Target::connector("devbox").unwrap();
+    let other = winc_backend::Target::connector("other").unwrap();
     let dir = winc_backend::virtual_path(&devbox, b"/home/user/dev");
     let folders = parse_project(text, &dir).unwrap();
     let paths: Vec<_> = folders.iter().map(|f| f.path.clone()).collect();
@@ -238,8 +235,8 @@ fn foreign_projects_are_read_by_kind() {
 fn remote_folders_round_trip_with_their_host() {
     let dir = scratch("remote");
     let file = dir.join("ops.winc-project");
-    let devbox = winc_backend::Target::new("deploy@devbox:2222").unwrap();
-    let connector = winc_backend::Target::connector("devbox").unwrap();
+    let devbox = winc_backend::Target::connector("devbox").unwrap();
+    let connector = winc_backend::Target::connector("other").unwrap();
     let (app, logs) = (
         winc_backend::virtual_path(&devbox, b"/srv/app"),
         winc_backend::virtual_path(&devbox, b"/var/log"),
@@ -248,7 +245,7 @@ fn remote_folders_round_trip_with_their_host() {
     assert!(write_project(&file, &[app.clone(), logs.clone(), other.clone()]).unwrap());
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
-        text.contains("{ \"host\": \"deploy@devbox:2222\", \"path\": \"/srv/app\" }"),
+        text.contains("{ \"host\": \"connector+devbox\", \"path\": \"/srv/app\" }"),
         "{text}"
     );
     let paths: Vec<_> = read_project(&file)

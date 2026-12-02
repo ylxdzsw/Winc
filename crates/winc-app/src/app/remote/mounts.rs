@@ -1,7 +1,7 @@
 //! 远端目录挂载在本机的位置（配置项 `remote.localFolders`）：把远端的文件换算成本机上的路径，
 //! 供「在文件管理器中显示」「用默认应用打开」这类只能交给本机程序的操作使用。
 //!
-//! Winc 不负责挂载：目录由用户用 SSHFS、Samba、网络驱动器等方式挂到本机，这里只按配置换算路径。
+//! Winc 不负责挂载：目录由用户用 Samba、网络驱动器等方式挂到本机，这里只按配置换算路径。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -10,7 +10,7 @@ use winc_backend::{Location, Target};
 
 use crate::app::App;
 
-/// 远端的文件 `path` 在本机上的位置：按 `folders`（`remote.localFolders`，键为 `目标:/路径`，
+/// 远端的文件 `path` 在本机上的位置：按 `folders`（`remote.localFolders`，键为 `connector+名称:/路径`，
 /// 值为本机目录）换算。`path` 是本机路径、不在任何一项之内、或名字无法写成本机路径时返回
 /// `None`；几项都包含它时取最深的一项。
 ///
@@ -43,7 +43,7 @@ pub(crate) fn local_folder(folders: &BTreeMap<String, String>, path: &Path) -> O
     best.map(|(_, path)| path)
 }
 
-/// 拆开 `remote.localFolders` 的键 `目标:/路径`（读配置时已规范过）；目标无效时返回 `None`。
+/// 拆开 `remote.localFolders` 的键 `connector+名称:/路径`（读配置时已规范过）；目标无效时返回 `None`。
 fn parse_key(key: &str) -> Option<(Target, &str)> {
     let at = key.find(":/")?;
     let target = Target::from_id(&key[..at])?;
@@ -119,13 +119,13 @@ mod tests {
     }
 
     fn remote(target: &str, path: &str) -> PathBuf {
-        winc_backend::virtual_path(&Target::new(target).unwrap(), path.as_bytes())
+        winc_backend::virtual_path(&Target::connector(target).unwrap(), path.as_bytes())
     }
 
     #[test]
     fn files_under_a_mounted_folder_map_to_the_local_mount() {
         let local = if cfg!(windows) { "Z:" } else { "/mnt/devbox" };
-        let map = folders(&[("devbox:/home/me", local)]);
+        let map = folders(&[("connector+devbox:/home/me", local)]);
         let expected = |rest: &[&str]| {
             let mut path = PathBuf::from(if cfg!(windows) { "Z:\\" } else { local });
             path.extend(rest);
@@ -140,13 +140,9 @@ mod tests {
             local_folder(&map, &remote("devbox", "/home/me")),
             Some(expected(&[]))
         );
-        // 名字只是前缀相同、别的主机、同一主机的另一个端口、本机路径：都不换算。
+        // 名字只是前缀相同、别的主机、本机路径：都不换算。
         assert_eq!(local_folder(&map, &remote("devbox", "/home/meow/a")), None);
         assert_eq!(local_folder(&map, &remote("other", "/home/me/a")), None);
-        assert_eq!(
-            local_folder(&map, &remote("devbox:2222", "/home/me/a")),
-            None
-        );
         assert_eq!(local_folder(&map, Path::new("/home/me/a")), None);
     }
 
@@ -170,19 +166,22 @@ mod tests {
         } else {
             ("/mnt/all", "/mnt/proj")
         };
-        let map = folders(&[("devbox:2222:/", outer), ("devbox:2222:/srv/proj", inner)]);
-        let file = remote("devbox:2222", "/srv/proj/src/main.rs");
+        let map = folders(&[
+            ("connector+devbox:/", outer),
+            ("connector+devbox:/srv/proj", inner),
+        ]);
+        let file = remote("devbox", "/srv/proj/src/main.rs");
         assert_eq!(
             local_folder(&map, &file),
             Some(Path::new(inner).join("src").join("main.rs"))
         );
-        let other = remote("devbox:2222", "/etc/hosts");
+        let other = remote("devbox", "/etc/hosts");
         assert_eq!(
             local_folder(&map, &other),
             Some(Path::new(outer).join("etc").join("hosts"))
         );
         // 键里的目标无效时整项不用。
-        let broken = folders(&[("-oProxyCommand=x:/", outer)]);
+        let broken = folders(&[("devbox:/", outer)]);
         assert_eq!(local_folder(&broken, &other), None);
     }
 }

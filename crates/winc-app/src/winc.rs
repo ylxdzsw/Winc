@@ -871,7 +871,7 @@ impl Winc {
         }
     }
 
-    /// 打开 `ssh://` 参数指定的远端项目 `open`：开着该目录的窗口、停在开始页上的空窗口或新建的
+    /// 打开 `connector://` 参数指定的远端项目 `open`：开着该目录的窗口、停在开始页上的空窗口或新建的
     /// 窗口在后台连接并打开它（见 [`App::open_remote`]）。远端的路径在界面线程上不查询。
     ///
     /// `token` 同 [`Self::open_targets`]。
@@ -1139,12 +1139,6 @@ impl ApplicationHandler<Envelope> for Winc {
             UserEvent::ThemesLoaded(loaded) => {
                 let (themes, problems) = *loaded;
                 self.apply_theme_reload(themes, problems);
-            }
-            // 连接由各窗口共用，每个窗口都处理。
-            UserEvent::RemoteShells => {
-                for slot in &mut self.windows {
-                    slot.app.user_event(event_loop, UserEvent::RemoteShells);
-                }
             }
             // 设置是各窗口同步的，看哪个窗口都一样。
             UserEvent::UpdateTick => {

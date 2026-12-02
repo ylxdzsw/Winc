@@ -4,7 +4,7 @@
 //!
 //! - Unix：`/dev/null/winc-remote:<目标>/…`。`/dev/null` 是字符设备而不是目录，其下的任何路径
 //!   对包括 root 在内的所有用户都以「不是目录」失败，也无法被创建。
-//! - Windows：设备命名空间中的 `\\.\winc-remote-<SSH 目标>\…` 或 `\\.\winc-connector-<名称>\…`，没有同名的设备。
+//! - Windows：设备命名空间中的 `\\.\winc-connector-<名称>\…`，没有同名的设备。
 //!
 //! `join`、`parent`、`strip_prefix` 等 `Path` 操作在虚拟路径上与本机路径行为相同。
 
@@ -101,9 +101,10 @@ pub fn resolve(dir: &Path, path: &str) -> Option<PathBuf> {
 /// 在需要转义的系统上，其中的字符转义后才成为虚拟路径的一段，直接 `join` 会得到指向别处或无法
 /// 解析的路径。
 pub fn join(dir: &Path, relative: &str) -> PathBuf {
-    match locate(dir) {
-        None => dir.join(relative),
-        Some(at) => {
+    match route(dir) {
+        Ok(None) => dir.join(relative),
+        Err(_) => dir.to_path_buf(),
+        Ok(Some(at)) => {
             let mut remote = at.path;
             remote.push(b'/');
             remote.extend_from_slice(relative.as_bytes());
@@ -112,16 +113,35 @@ pub fn join(dir: &Path, relative: &str) -> PathBuf {
     }
 }
 
-/// 解析虚拟路径 `path`；`path` 是本机路径时返回 `None`。
+/// 解析 Connector 虚拟路径；本机路径及不再支持的虚拟路径都返回 `None`。
 ///
 /// `..` 在远端的根目录处不再上移，结果不会落在该连接的虚拟根之外。
 pub fn locate(path: &Path) -> Option<Location> {
+    route(path).ok().flatten()
+}
+
+/// 文件操作的分派：只有本机路径返回 `Ok(None)`。无法解析的虚拟路径绝不交给本机。
+pub(crate) fn route(path: &Path) -> io::Result<Option<Location>> {
     let mut components = path.components();
-    let target = leading_target(&mut components)?;
+    let Some(root) = virtual_root(&mut components) else {
+        return if unsupported_spelling(path) {
+            Err(io::ErrorKind::Unsupported.into())
+        } else {
+            Ok(None)
+        };
+    };
+    let root = std::str::from_utf8(root).ok();
+    #[cfg(unix)]
+    let target = root.and_then(Target::from_id);
+    #[cfg(windows)]
+    let target = root.and_then(|device| Target::connector(device.strip_prefix("winc-connector-")?));
+    let target = target.ok_or(io::ErrorKind::Unsupported)?;
     let mut segments: Vec<Vec<u8>> = Vec::new();
     for component in components {
         match component {
-            Component::Normal(name) => segments.push(segment_bytes(name)?),
+            Component::Normal(name) => {
+                segments.push(segment_bytes(name).ok_or(io::ErrorKind::InvalidInput)?)
+            }
             Component::ParentDir => _ = segments.pop(),
             Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
         }
@@ -134,7 +154,7 @@ pub fn locate(path: &Path) -> Option<Location> {
     if path.is_empty() {
         path.push(b'/');
     }
-    Some(Location { target, path })
+    Ok(Some(Location { target, path }))
 }
 
 /// 是否 `path` 以两个路径分隔符开头：Windows 的网络路径（`\\主机\共享`）和设备路径（`\\?\…`）。
@@ -146,9 +166,14 @@ pub fn names_host(path: &str) -> bool {
     path.chars().take(2).filter(|c| separator(*c)).count() == 2
 }
 
-/// 是否为虚拟路径，即指向远端主机上的文件。
+/// 是否属于虚拟路径的命名空间，包括旧版本保存、现已无法打开的路径。
 pub fn is_remote(path: &Path) -> bool {
-    leading_target(&mut path.components()).is_some()
+    virtual_root(&mut path.components()).is_some() || unsupported_spelling(path)
+}
+
+/// 是否为无法打开的远端路径（例如旧版保存的 SSH 路径）；恢复现场时跳过。
+pub fn is_unsupported_remote(path: &Path) -> bool {
+    route(path).is_err()
 }
 
 /// 确认 `path` 是本机路径。
@@ -189,7 +214,7 @@ pub fn native_lossy(path: &Path) -> Cow<'_, str> {
 ///
 /// 远端路径一律以 `/` 分隔；本机路径使用本机的分隔符。
 pub fn relative_lossy(path: &Path, root: &Path) -> Option<String> {
-    match (locate(path), locate(root)) {
+    match (route(path).ok()?, route(root).ok()?) {
         (None, None) => {
             let relative = path.strip_prefix(root).ok()?;
             Some(relative.to_string_lossy().into_owned())
@@ -207,31 +232,28 @@ fn root(target: &Target) -> PathBuf {
     #[cfg(unix)]
     let text = format!("/{}/{}/{PREFIX}{}", BASE[0], BASE[1], target.as_str());
     #[cfg(windows)]
-    let text = format!(r"\\.\{}\", device_name(target));
+    let text = format!(r"\\.\winc-connector-{}\", target.connector_name());
     PathBuf::from(text)
 }
 
-// Windows 上已有的 SSH 设备名用 `+` 表示 `:`（包括 `connector:22`）；
-// Connector 使用另一个设备名前缀，在还原 SSH 地址之前识别。
-#[cfg(any(windows, test))]
-fn device_name(target: &Target) -> String {
-    match target.connector_name() {
-        Some(name) => format!("winc-connector-{name}"),
-        None => format!("winc-remote-{}", target.as_str().replace(':', "+")),
+/// 旧的 SSH URL 和其他平台的虚拟路径都不是本机文件名。
+fn unsupported_spelling(path: &Path) -> bool {
+    let bytes = path.as_os_str().as_encoded_bytes();
+    if bytes
+        .get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case(b"ssh://"))
+    {
+        return true;
     }
+    #[cfg(unix)]
+    return bytes.starts_with(br"\\.\winc-remote-") || bytes.starts_with(br"\\.\winc-connector-");
+    #[cfg(windows)]
+    return bytes.starts_with(b"/dev/null/winc-remote:");
 }
 
-#[cfg(any(windows, test))]
-fn device_target(device: &str) -> Option<Target> {
-    if let Some(name) = device.strip_prefix("winc-connector-") {
-        return Target::connector(name);
-    }
-    Target::new(&device.strip_prefix("winc-remote-")?.replace('+', ":"))
-}
-
-/// 消耗 `components` 开头属于虚拟根的部分并返回连接目标；不是虚拟路径时返回 `None`。
+/// 消耗虚拟根，返回保存的目标标识；即使标识已不支持，也属于虚拟路径。
 #[cfg(unix)]
-fn leading_target(components: &mut std::path::Components<'_>) -> Option<Target> {
+fn virtual_root<'a>(components: &mut std::path::Components<'a>) -> Option<&'a [u8]> {
     if components.next() != Some(Component::RootDir) {
         return None;
     }
@@ -243,19 +265,21 @@ fn leading_target(components: &mut std::path::Components<'_>) -> Option<Target> 
     let Component::Normal(first) = components.next()? else {
         return None;
     };
-    Target::from_id(first.to_str()?.strip_prefix(PREFIX)?)
+    first.as_encoded_bytes().strip_prefix(PREFIX.as_bytes())
 }
 
-/// 消耗 `components` 开头属于虚拟根的部分并返回连接目标；不是虚拟路径时返回 `None`。
+/// Windows 的两种设备名前缀不重叠。旧的 `winc-remote-` 永不解码成 Connector 名称。
 #[cfg(windows)]
-fn leading_target(components: &mut std::path::Components<'_>) -> Option<Target> {
+fn virtual_root<'a>(components: &mut std::path::Components<'a>) -> Option<&'a [u8]> {
     let Component::Prefix(prefix) = components.next()? else {
         return None;
     };
     let std::path::Prefix::DeviceNS(device) = prefix.kind() else {
         return None;
     };
-    device_target(device.to_str()?)
+    let device = device.as_encoded_bytes();
+    (device.starts_with(b"winc-connector-") || device.starts_with(b"winc-remote-"))
+        .then_some(device)
 }
 
 /// 返回 `from` 一项复制到目录 `to` 之下时用的名字 `name`。

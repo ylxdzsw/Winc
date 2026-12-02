@@ -74,7 +74,7 @@ impl App {
     /// 返回是否处理了。
     pub(crate) fn open_in_builtin_terminal(&mut self, dir: &Path) -> bool {
         // 即使内置终端关着也不能交给外部的本机终端。
-        if super::connector_dir(dir) {
+        if winc_backend::is_remote(dir) {
             self.flash(winc_i18n::t!("terminal-connector-unsupported"));
             return true;
         }
@@ -113,7 +113,7 @@ impl App {
         let Some(doc) = self.editor.active() else {
             return;
         };
-        if doc.path.as_deref().is_some_and(super::connector_dir) {
+        if doc.path.as_deref().is_some_and(winc_backend::is_remote) {
             self.flash(winc_i18n::t!("terminal-connector-unsupported"));
             return;
         }

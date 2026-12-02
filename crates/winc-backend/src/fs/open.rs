@@ -7,8 +7,9 @@ use std::io::{self, Read, Seek};
 use std::path::Path;
 
 use super::Metadata;
+use crate::Target;
+use crate::path::route;
 use crate::remote;
-use crate::{Target, locate};
 
 /// 打开的文件：文件信息、开头的一段，以及读取全部内容或换成 [`Handle`] 的入口。
 ///
@@ -194,7 +195,7 @@ impl From<std::fs::File> for Handle {
 /// [`fs`](crate::fs) 的说明。
 pub fn open(path: impl AsRef<Path>, sniff: usize) -> io::Result<Opened> {
     let path = path.as_ref();
-    if let Some(at) = locate(path) {
+    if let Some(at) = route(path)? {
         // 文件信息和开头的一段在一次往返中取回；多数文件不超过这一段，随后的读取不再发请求。
         let connection = remote::connection(&at.target)?;
         let (metadata, data) = connection.open(&at.path, PREFIX)?;

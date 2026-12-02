@@ -331,8 +331,7 @@ fn settings_keyboard_walks_every_item_and_adjusts() {
     assert_eq!(app.settings_layout().page, SettingsPage::Keys);
     assert_eq!(app.focus, Focus::KeySearch);
     // 向回走一步，回到模块页最后的远程开关，焦点回到浮层；再往回是终端开关和 Git 开关；再走
-    // 一步是 AI 页的最后一项，走过该页的五项后是终端页的最后一项（macOS 上是「Meta 键」，
-    // 其他平台是「终端应用优先」）。
+    // 一步，回到终端页的最后一项（macOS 上是「Meta 键」，其他平台是「终端应用优先」）。
     app.settings_move(false);
     assert_eq!(app.settings.selected, Setting::RemoteModule);
     assert_eq!(app.focus, Focus::Settings);
@@ -341,10 +340,6 @@ fn settings_keyboard_walks_every_item_and_adjusts() {
     app.settings_move(false);
     assert_eq!(app.settings.selected, Setting::GitModule);
     app.settings_move(false);
-    assert_eq!(app.settings.selected, Setting::AiTimeout);
-    for _ in 0..5 {
-        app.settings_move(false);
-    }
     let last = if cfg!(target_os = "macos") {
         Setting::TerminalOptionAsMeta
     } else {
@@ -479,23 +474,11 @@ fn settings_pages_are_listed_on_the_left() {
         .map(|&(page, _)| page)
         .collect();
     let expected: Vec<SettingsPage> = (SettingsPage::ALL.into_iter())
-        .filter(|&page| {
-            !matches!(
-                page,
-                SettingsPage::Terminal | SettingsPage::Git | SettingsPage::Remote
-            )
-        })
+        .filter(|&page| !matches!(page, SettingsPage::Terminal | SettingsPage::Git))
         .collect();
     assert_eq!(pages, expected);
 
     // 分类栏列出每一页，每页只放属于该页的设置项；所有页合起来恰好是全部设置，不遗漏也不重复。
-    // 「记住 SSH 密码」默认关闭，只在远程页中列出。
-    assert!(!app.switch_on(Setting::RemoteRememberPasswords));
-    assert_eq!(
-        Setting::RemoteRememberPasswords.page(),
-        SettingsPage::Remote
-    );
-
     app.config.terminal_enabled = Some(true);
     app.config.git_enabled = Some(true);
     app.config.remote_enabled = Some(true);
@@ -512,7 +495,6 @@ fn settings_pages_are_listed_on_the_left() {
             listed: &app.settings.listed,
             terminal: 1.0,
             git: 1.0,
-            remote: 1.0,
             editing: None,
             scroll: 0.0,
             offset: (0.0, 0.0),

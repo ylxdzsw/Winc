@@ -1,13 +1,13 @@
 //! 命令行参数的解析与用法说明，入口是 [`parse`] 与 [`usage`]。
 //!
 //! 不带参数时恢复上次的现场；给出目录或文件时打开它们，多个文件以第一个文件所在的目录作为项目。
-//! 命令行上的 `文件:行[:列]` 跳到指定位置，行号和列号从 1 起。`ssh://主机/路径`、`connector://名称/路径` 打开远端主机上
+//! 命令行上的 `文件:行[:列]` 跳到指定位置，行号和列号从 1 起。`connector://名称/路径` 打开远端主机上
 //! 的目录和文件（见 [`remote_open`]）。`-w`、`--wait` 在给出的文件的标签
 //! 全部关闭后退出，供 `git` 等程序作为编辑器调用；`-d`、`--diff` 并排比较两个文件；`-` 读取标准
 //! 输入；`-n`、`--new-instance` 不转交正在运行的 winc，由当前进程新建实例。
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use winc_i18n::t;
 
@@ -77,6 +77,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
     let mut distro = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        check_supported(Path::new(&arg))?;
         if options {
             match arg.to_str() {
                 Some("--") => {
@@ -94,6 +95,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
                         return Err(format!("{message}\n\n{}", usage()));
                     };
                     let (left, right) = (PathBuf::from(left), PathBuf::from(right));
+                    for path in [&left, &right] {
+                        check_supported(path)?;
+                        let text = path.to_string_lossy();
+                        if winc_backend::is_remote(path)
+                            || text
+                                .split_once("://")
+                                .is_some_and(|(s, _)| s.eq_ignore_ascii_case(CONNECTOR_SCHEME))
+                        {
+                            return Err(t!("cmd-cli-remote-mixed").to_owned());
+                        }
+                    }
                     parsed.diffs.push(Diff { left, right });
                     continue;
                 }
@@ -140,14 +152,8 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
             Some((s, _)) if s.eq_ignore_ascii_case(LINK_SCHEME) => {
                 link(&text).ok_or_else(|| t!("cmd-cli-bad-link", link = text.as_ref()))?
             }
-            Some((s, rest)) if s.eq_ignore_ascii_case(SSH_SCHEME) => remote_url(rest, |host| {
-                winc_backend::Target::new(&host.replace("%25", "%"))
-            })
-            .ok_or_else(|| t!("cmd-cli-bad-ssh", link = text.as_ref()))?,
-            Some((s, rest)) if s.eq_ignore_ascii_case(CONNECTOR_SCHEME) => {
-                remote_url(rest, winc_backend::Target::connector)
-                    .ok_or_else(|| t!("cmd-cli-bad-connector", link = text.as_ref()))?
-            }
+            Some((s, rest)) if s.eq_ignore_ascii_case(CONNECTOR_SCHEME) => connector_url(rest)
+                .ok_or_else(|| t!("cmd-cli-bad-connector", link = text.as_ref()))?,
             _ => target(arg),
         };
         parsed.targets.push(opened);
@@ -172,6 +178,15 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, String> {
         return Err(format!("{}\n\n{}", t!("cmd-cli-wait-needs-file"), usage()));
     }
     Ok(parsed)
+}
+
+/// SSH URL 和已无法使用的虚拟路径不作为本机路径处理。
+fn check_supported(path: &Path) -> Result<(), String> {
+    if winc_backend::is_unsupported_remote(path) {
+        let link = path.to_string_lossy();
+        return Err(t!("cmd-cli-unsupported-remote", link = link.as_ref()));
+    }
+    Ok(())
 }
 
 /// 命令行启动脚本传给程序的标记，见 [`Args::launcher`]。
@@ -242,7 +257,7 @@ pub fn link(url: &str) -> Option<Target> {
     };
     // 链接可以来自网页：不接受以两个分隔符开头的网络路径和设备路径（`//主机/共享`、
     // `\\?\…`），在 Windows 上查看它们是否存在就会向那台主机发起连接和身份验证。
-    if winc_backend::names_host(&path) {
+    if winc_backend::names_host(&path) || winc_backend::is_unsupported_remote(Path::new(&path)) {
         return None;
     }
     let target = target(OsString::from(path));
@@ -266,22 +281,12 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// 远端主机上的目录和文件的参数前缀，参数为 `ssh://[用户@]主机[:端口]/绝对路径[:行[:列]]`。
-pub const SSH_SCHEME: &str = "ssh";
 const CONNECTOR_SCHEME: &str = "connector";
 
-/// 解析 `ssh://` 或 `connector://` 之后的目标与路径，路径是该主机的虚拟路径，
-/// 行号和列号从 1 起。
-///
-/// 主机按 [`winc_backend::Target`] 校验，可以是 `~/.ssh/config` 中的别名；IPv6 地址写在方括号
-/// 中，`%` 写作 `%25`（RFC 6874）。路径末尾的 `:正整数` 总是作为行号和列号，路径中的 `:` 写作
-/// `%3A`；之后路径按百分号编码解码，查询和片段忽略。不符合时返回 `None`。
-fn remote_url(
-    rest: &str,
-    host: impl FnOnce(&str) -> Option<winc_backend::Target>,
-) -> Option<Target> {
+/// 解析 Connector 名称、百分号编码的路径和可选的 `:行[:列]`，查询和片段忽略。
+fn connector_url(rest: &str) -> Option<Target> {
     let slash = rest.find('/')?;
-    let host = host(&rest[..slash])?;
+    let host = winc_backend::Target::connector(&rest[..slash])?;
     let rest = &rest[slash..];
     let rest = &rest[..rest.find(['?', '#']).unwrap_or(rest.len())];
     let (path, line, col) = position(rest).unwrap_or((rest, None, None));
@@ -334,15 +339,15 @@ fn check_remote(parsed: &Args) -> Result<(), String> {
     let mut remote = parsed.targets.iter().map(|t| winc_backend::locate(&t.path));
     let Some(first) = remote.next().flatten() else {
         return match remote.flatten().next() {
-            Some(_) => Err(t!("cmd-cli-ssh-mixed").to_owned()),
+            Some(_) => Err(t!("cmd-cli-remote-mixed").to_owned()),
             None => Ok(()),
         };
     };
     if !parsed.diffs.is_empty() || remote.any(|at| at.is_none_or(|at| at.target != first.target)) {
-        return Err(t!("cmd-cli-ssh-mixed").to_owned());
+        return Err(t!("cmd-cli-remote-mixed").to_owned());
     }
     if parsed.wait || parsed.stdin {
-        return Err(t!("cmd-cli-ssh-one-off").to_owned());
+        return Err(t!("cmd-cli-remote-one-off").to_owned());
     }
     // 同一个目录写了几次仍是一个目录。
     let targets = &parsed.targets;
@@ -350,7 +355,7 @@ fn check_remote(parsed: &Args) -> Result<(), String> {
     if let Some(folder) = folders.next()
         && folders.any(|t| t.path != folder.path)
     {
-        return Err(t!("cmd-cli-ssh-folders").to_owned());
+        return Err(t!("cmd-cli-remote-folders").to_owned());
     }
     Ok(())
 }
@@ -362,13 +367,8 @@ pub fn argument(target: &Target) -> OsString {
     let mut arg = match winc_backend::locate(&target.path) {
         Some(at) => {
             let path = percent_encode(&at.path);
-            match at.target.connector_name() {
-                Some(name) => OsString::from(format!("{CONNECTOR_SCHEME}://{name}{path}")),
-                None => {
-                    let host = at.target.as_str().replace('%', "%25");
-                    OsString::from(format!("{SSH_SCHEME}://{host}{path}"))
-                }
-            }
+            let name = at.target.connector_name();
+            OsString::from(format!("{CONNECTOR_SCHEME}://{name}{path}"))
         }
         None => OsString::from(crate::instance::absolute(&target.path)),
     };
@@ -437,7 +437,7 @@ fn target(arg: OsString) -> Target {
     let Some(text) = arg.to_str() else {
         return whole;
     };
-    if whole.path.exists() {
+    if !winc_backend::is_remote(&whole.path) && whole.path.exists() {
         return whole;
     }
     match position(text) {

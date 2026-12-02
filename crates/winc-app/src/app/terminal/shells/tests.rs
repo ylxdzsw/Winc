@@ -121,43 +121,6 @@ fn the_program_name_drops_the_directory_and_extension() {
 }
 
 #[test]
-fn remote_shells_come_from_what_the_host_reports() {
-    let output = "motd line\nwinc-login:/usr/bin/fish\nwinc-shell:/usr/bin/fish\n\
-                  winc-shell:/bin/bash\nwinc-shell:/bin/sh\nwinc-shell:/usr/local/bin/zsh\n";
-    let shells = remote_shells(output);
-    // 登录 shell 排在最前，其余按固定顺序；`sh` 不列出。
-    assert_eq!(names(&shells), ["fish", "zsh", "bash"]);
-    assert_eq!(shells[0].command, "/usr/bin/fish");
-    assert_eq!(
-        program_path(&shells[1].command).as_deref(),
-        Some("/usr/local/bin/zsh")
-    );
-    // 什么也没有报告（连接失败、超时）时为空，菜单不显示。
-    assert!(remote_shells("").is_empty());
-    assert!(remote_candidates().contains(&"/usr/local/bin/fish".to_owned()));
-}
-
-/// 检测脚本在本机的 `sh` 上运行：输出能整理出至少一个 shell，登录 shell 排在最前。
-#[cfg(unix)]
-#[test]
-fn the_remote_detection_script_runs_under_a_plain_sh() {
-    let output = std::process::Command::new("sh")
-        .arg("-c")
-        .arg(REMOTE_DETECT)
-        .arg("winc")
-        .args(remote_candidates())
-        .env("SHELL", "/bin/sh")
-        .output()
-        .unwrap();
-    assert!(output.status.success());
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("winc-login:/bin/sh\n"), "{text}");
-    let shells = remote_shells(&text);
-    assert_eq!(shells.first().map(|shell| shell.name.as_str()), Some("sh"));
-    assert!(shells.iter().all(|shell| shell.command.starts_with('/')));
-}
-
-#[test]
 fn msys2_shells_start_as_login_shells_in_ucrt64() {
     let vars = |key: &str| match key {
         "SystemDrive" => Some("C:".to_owned()),
@@ -199,36 +162,4 @@ fn msys2_shells_start_as_login_shells_in_ucrt64() {
     assert!(shells[0].command.starts_with('"'), "{}", shells[0].command);
     // 没装：不列。
     assert!(msys2_shells(vars, |_: &str| false).is_empty());
-}
-
-#[test]
-fn shells_on_a_windows_host_follow_the_local_rules() {
-    let env = |key: &str| match key {
-        "PATH" => Some(
-            r"C:\Windows\System32;C:\Program Files\Git\cmd;C:\Program Files\PowerShell\7\"
-                .to_owned(),
-        ),
-        "ProgramFiles" => Some(r"C:\Program Files".to_owned()),
-        "SystemDrive" => Some("C:".to_owned()),
-        _ => None,
-    };
-    let candidates = remote_windows_candidates(env);
-    assert!(candidates.contains(&r"C:\Windows\System32\cmd.exe".to_owned()));
-    assert!(candidates.contains(&r"C:\Program Files\Git\bin\bash.exe".to_owned()));
-    assert!(candidates.contains(&r"C:\msys64\usr\bin\env.exe".to_owned()));
-
-    let existing = [
-        r"C:\Windows\System32\cmd.exe",
-        r"C:\Windows\System32\powershell.exe",
-        r"C:\Program Files\PowerShell\7\pwsh.exe",
-        r"C:\Program Files\Git\cmd\git.exe",
-        r"C:\Program Files\Git\bin\bash.exe",
-    ];
-    let shells = remote_windows_shells(env, |path| existing.contains(&path));
-    let names: Vec<&str> = shells.iter().map(|shell| shell.name.as_str()).collect();
-    assert_eq!(names, ["pwsh", "powershell", "cmd", "Git Bash"]);
-    assert_eq!(
-        shells[3].command,
-        r#""C:\Program Files\Git\bin\bash.exe" --login -i"#
-    );
 }

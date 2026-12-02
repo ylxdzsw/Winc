@@ -327,16 +327,12 @@ pub enum UserEvent {
     WatcherStarted,
     /// 到远端主机的连接意外中断。
     RemoteClosed(winc_backend::Target),
-    /// 一台远端主机的集成脚本和 shell 列表已经准备完；各窗口都收到。
-    RemoteShells,
     /// 后台的文件操作（新建、改名、移动、删除）已完成。
     FileWorked,
     /// 后台为一次格式化选好了工具。
     FormatPlanned,
     /// 后台为设置的格式化页算出了工具选择。
     ToolsPlanned,
-    /// 连接远端主机的 `ssh` 发来了输入请求。
-    RemoteQuestion,
     /// 后台到远端主机的连接到达了新的阶段。
     RemoteStage,
     /// 远端主机有无响应的状况变了：状态栏的连接按钮随之重绘。
@@ -364,8 +360,6 @@ pub enum UserEvent {
     CloseConfirmed(bool),
     /// 确认框中确认把文字粘贴到指定的终端标签（多行文字，且程序未开启括号粘贴）。
     TerminalPaste(u16, String),
-    /// 要粘贴到远端终端标签的图片或文件已在后台传到那台主机：标签，那里的路径或失败的原因。
-    TerminalUploaded(u16, Result<Vec<String>, String>),
     /// 要粘贴到本机终端标签的图片已在后台存为文件：标签，文件的路径或失败的原因。
     TerminalImageSaved(u16, Result<PathBuf, String>),
     /// 确认框中确认日志中对一个提交的操作（签出该提交、硬重置）。
@@ -710,7 +704,6 @@ impl Hover {
                         | git::panel::PanelHit::Maximize
                         | git::panel::PanelHit::Hide
                 )
-                | Hover::Commit(CommitTarget::Generate)
                 | Hover::SidebarButton
                 | Hover::Tab(..)
                 | Hover::TabList

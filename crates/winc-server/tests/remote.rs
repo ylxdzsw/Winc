@@ -1,7 +1,4 @@
 //! 端到端：本机的文件操作经连接到达服务进程，结果与直接访问本机文件一致。
-//!
-//! 服务进程直接作为子进程启动，不经过 `ssh`；经 `ssh` 的测试需要一台可登录的主机，默认不运行
-//! （见 [`over_ssh`]）。
 
 #![cfg(unix)]
 #![allow(
@@ -20,17 +17,9 @@ use std::time::{Duration, Instant};
 use winc_backend::remote::{self, Connection};
 use winc_backend::{Target, fs, virtual_path};
 
-/// 测试中的 `ssh` 不向用户提问。
-const BATCH: remote::Ssh = remote::Ssh {
-    batch: true,
-    keep_alive: false,
-    connect_timeout: false,
-    share: false,
-};
-
 /// 启动服务进程并登记为到 `name` 的连接，返回连接目标。
 fn connect(name: &str) -> Target {
-    let target = Target::new(name).unwrap();
+    let target = Target::connector(name).unwrap();
     let server = Command::new(env!("CARGO_BIN_EXE_winc-server"));
     remote::register(target.clone(), Connection::spawn(server).unwrap());
     target
@@ -155,7 +144,10 @@ fn connections_are_per_target_and_refuse_threads_that_must_not_wait() {
     assert!(fs::is_file(&file));
 
     // 另一个目标没有连接；同一路径在不同目标下互不相通。
-    let other = through(&Target::new("someone-else").unwrap(), &dir.join("file"));
+    let other = through(
+        &Target::connector("someone-else").unwrap(),
+        &dir.join("file"),
+    );
     let error = fs::metadata(&other).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::NotConnected);
 
@@ -656,7 +648,7 @@ fn deployment(dir: &str, digest: &str) -> remote::Deploy {
     }
 }
 
-/// 在本机直接运行引导命令，不经过 `ssh`。
+/// 在本机直接运行引导命令。
 fn bootstrap(deploy: &remote::Deploy) -> Command {
     let words = deploy.stream_command(remote::Host::Unix).unwrap();
     let mut command = Command::new(&words[0]);
@@ -699,7 +691,7 @@ fn the_server_is_uploaded_once_and_started_from_the_upload_directory() {
     std::fs::write(dir.join("note.txt"), "here").unwrap();
 
     // 第一次连接：上传目录和程序都不存在，上传后启动，连接可用。
-    let target = Target::new("deploy-first").unwrap();
+    let target = Target::connector("deploy-first").unwrap();
     let connection =
         Connection::deploy(bootstrap(&deploy), &deploy, &remote::Abort::default()).unwrap();
     remote::register(target.clone(), connection);
@@ -883,7 +875,7 @@ fn a_connection_that_cannot_start_the_server_reports_why() {
     connection.on_close(move || {
         let _ = sender.send(());
     });
-    let target = Target::new("deploy-late").unwrap();
+    let target = Target::connector("deploy-late").unwrap();
     remote::register(target.clone(), connection);
     assert!(remote::is_connected(&target));
     abort.abort();
@@ -904,7 +896,7 @@ fn a_connection_that_cannot_start_the_server_reports_why() {
 
 #[test]
 fn a_connection_that_ends_unexpectedly_is_reported_once() {
-    let target = Target::new("ended").unwrap();
+    let target = Target::connector("ended").unwrap();
     let server = Command::new(env!("CARGO_BIN_EXE_winc-server"));
     let connection = Connection::spawn(server).unwrap();
     let (sender, ended) = std::sync::mpsc::channel();
@@ -1105,7 +1097,7 @@ fn common_operations_take_one_round_trip() {
     assert!(found[2].as_ref().is_ok_and(|m| m.len == 5));
     assert!(found[3].as_ref().is_ok_and(fs::Metadata::is_dir));
     // 没有连接的主机：每个路径都是同一种错误。
-    let nowhere = virtual_path(&Target::new("trips-nowhere").unwrap(), b"/x");
+    let nowhere = virtual_path(&Target::connector("trips-nowhere").unwrap(), b"/x");
     let lost = fs::metadata_many(&[nowhere]);
     assert_eq!(
         lost[0].as_ref().unwrap_err().kind(),
@@ -1261,8 +1253,6 @@ fn a_command_that_leaves_a_child_holding_its_output_still_finishes() {
     remote::disconnect(&target);
 }
 
-/// 经真实的 `ssh` 连接：需要环境变量 `WINC_TEST_SSH_TARGET`（免输入即可登录的主机）和
-/// `WINC_TEST_SSH_SERVER`（该主机上服务进程的路径）。
 /// 输出随到随读的命令：读取的一方不读时对端发到上限就停下，输出不在本机越积越多；读走以后
 /// 继续发送，内容一个字节不少。
 #[test]
@@ -1315,116 +1305,6 @@ fn an_unread_stream_stops_at_the_window_and_resumes_when_read() {
     remote::disconnect(&target);
 }
 
-#[test]
-#[ignore = "需要一台可以免输入登录、已放好服务进程的主机"]
-fn over_ssh() {
-    let host = std::env::var("WINC_TEST_SSH_TARGET").unwrap();
-    let server = std::env::var("WINC_TEST_SSH_SERVER").unwrap();
-    let target = Target::new(&host).unwrap();
-    let command = remote::ssh_command(&target, &server, BATCH);
-    remote::register(target.clone(), Connection::spawn(command).unwrap());
-
-    let root = virtual_path(&target, b"/");
-    assert!(fs::is_dir(&root));
-    let names: Vec<_> = fs::read_dir(&root)
-        .unwrap()
-        .map(|entry| entry.unwrap().name)
-        .collect();
-    assert!(names.iter().any(|name| name == "etc"), "{names:?}");
-    let passwd = fs::read_to_string(root.join("etc/passwd")).unwrap();
-    assert!(passwd.contains("root:"));
-    let absent = fs::metadata(root.join("no/such/file")).unwrap_err();
-    assert!(fs::is_absent(&absent));
-    // 命令在远端运行：工作目录是远端的路径。
-    let output = run(&root.join("etc"), &sh("pwd; printf done >&2")).unwrap();
-    assert_eq!(
-        (output.code, output.stdout, output.stderr),
-        (Some(0), b"/etc\n".to_vec(), b"done".to_vec())
-    );
-    // 写入经真实的连接往返：多段上传的内容保存后读回一致，再删除。
-    let dir = root.join("tmp/winc over ssh");
-    let file = dir.join("large.bin");
-    let large: Vec<u8> = (0..3_000_000u32).map(|i| (i % 251) as u8).collect();
-    let options = fs::SaveOptions {
-        in_memory: true,
-        ..Default::default()
-    };
-    let written = fs::save(&file, &options, |out| out.write_all(&large)).unwrap();
-    assert_eq!(written.len, large.len() as u64);
-    assert!(fs::read(&file).unwrap() == large);
-    fs::remove_file(&file).unwrap();
-    assert!(!fs::exists(&file));
-    remote::disconnect(&target);
-
-    // 部署：经登录 shell 运行引导命令，上传并启动服务进程；再次连接时直接启动。
-    let deploy = deployment("~/.winc-server/it's deployed", "0af3");
-    for _ in 0..2 {
-        let command = deploy.ssh_command(&target, BATCH).unwrap();
-        remote::register(
-            target.clone(),
-            Connection::deploy(command, &deploy, &remote::Abort::default()).unwrap(),
-        );
-        let passwd = fs::read_to_string(root.join("etc/passwd")).unwrap();
-        assert!(passwd.contains("root:"));
-        remote::disconnect(&target);
-    }
-    // 连接复用：以可复用的方式连接后，另一条 `ssh` 经它开会话，不再登录；断开后控制套接字
-    // 不留下，那条 `ssh` 的选项此后只是让它单独登录。
-    let sharing = remote::Ssh {
-        share: true,
-        ..BATCH
-    };
-    let command = deploy.ssh_command(&target, sharing).unwrap();
-    remote::register(
-        target.clone(),
-        Connection::deploy(command, &deploy, &remote::Abort::default()).unwrap(),
-    );
-    let options = remote::shared(&target).unwrap();
-    let second = |extra: &[&str]| {
-        let mut command = Command::new("ssh");
-        command.args(&options).args(["-o", "BatchMode=yes"]);
-        if let Some(port) = target.port() {
-            command.arg("-p").arg(port.to_string());
-        }
-        let output = command.args(extra).output().unwrap();
-        (output.status.success(), output.stdout)
-    };
-    assert!(second(&["-O", "check", &target.host()]).0);
-    assert_eq!(
-        second(&[&target.host(), "--", "echo shared"]),
-        (true, b"shared\n".to_vec())
-    );
-    let sockets = || -> Vec<_> {
-        let dir = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".ssh");
-        let names = std::fs::read_dir(dir).unwrap().flatten();
-        names
-            .map(|entry| entry.file_name())
-            .filter(|name| name.to_string_lossy().starts_with("winc-"))
-            .collect()
-    };
-    assert_eq!(sockets().len(), 1);
-    remote::disconnect(&target);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !sockets().is_empty() && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    assert!(sockets().is_empty(), "{:?}", sockets());
-    assert!(!second(&["-O", "check", &target.host()]).0);
-    assert_eq!(
-        second(&[&target.host(), "--", "echo alone"]),
-        (true, b"alone\n".to_vec())
-    );
-
-    // 无法登录的主机：原因是 `ssh` 的错误输出。
-    let nowhere = Target::new("winc-no-such-host.invalid").unwrap();
-    let command = deploy.ssh_command(&nowhere, BATCH).unwrap();
-    let error = Connection::deploy(command, &deploy, &remote::Abort::default()).unwrap_err();
-    assert!(
-        matches!(&error, remote::ConnectError::Failed(why) if !why.is_empty()),
-        "{error}"
-    );
-}
-
 /// 写入按 `rate`（字节每秒）限速的一端：模拟带宽有限的网络，写入期间占着写的一方。
 struct Throttled<W>(W, u64);
 
@@ -1451,7 +1331,7 @@ fn measure_other_requests_during_a_large_read() {
     let (requests_in, requests_out) = UnixStream::pair().unwrap();
     let (replies_in, replies_out) = UnixStream::pair().unwrap();
     std::thread::spawn(move || remote::serve(requests_in, Throttled(replies_out, 8 << 20)));
-    let target = Target::new("measure-read").unwrap();
+    let target = Target::connector("measure-read").unwrap();
     remote::register(
         target.clone(),
         Connection::over(replies_in, requests_out).unwrap(),

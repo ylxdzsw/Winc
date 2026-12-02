@@ -3,7 +3,7 @@
 use super::*;
 
 fn target() -> Target {
-    Target::new("alice@devbox").unwrap()
+    Target::connector("devbox").unwrap()
 }
 
 fn remote(path: &Path) -> String {
@@ -12,16 +12,29 @@ fn remote(path: &Path) -> String {
 
 #[test]
 fn connector_roots_do_not_alias_persisted_ssh_paths() {
-    for (target, device) in [
-        (Target::connector("22"), "winc-connector-22"),
-        (Target::new("connector:22"), "winc-remote-connector+22"),
-        (Target::new("[::1]:22"), "winc-remote-[++1]+22"),
+    let target = Target::connector("22").unwrap();
+    let path = virtual_path(&target, b"/srv");
+    assert_eq!(locate(&path).unwrap().target, target);
+    for path in [
+        "/dev/null/winc-remote:connector:22/srv",
+        r"\\.\winc-remote-connector+22\srv",
     ] {
-        let target = target.unwrap();
-        assert_eq!(device_name(&target), device);
-        assert_eq!(device_target(device), Some(target.clone()));
-        let path = virtual_path(&target, b"/srv");
-        assert_eq!(locate(&path).unwrap().target, target);
+        let path = Path::new(path);
+        assert_eq!(locate(path), None);
+        assert!(is_remote(path));
+        assert_eq!(
+            ensure_local(path).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            crate::fs::read(path).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert_eq!(
+            crate::fs::write(path, b"x").unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert!(is_remote(&join(path, "/local")));
     }
 }
 
@@ -39,16 +52,6 @@ fn remote_paths_survive_a_round_trip() {
         let located = locate(&virtual_path(&target(), path)).unwrap();
         assert_eq!(located.target, target());
         assert_eq!(located.path, path, "{}", String::from_utf8_lossy(path));
-    }
-    // 带端口和 IPv6 地址的连接目标。
-    for text in [
-        "alice@devbox:22022",
-        "root@[2001:db8::1]:22022",
-        "[fe80::1%eth0]",
-    ] {
-        let target = Target::new(text).unwrap();
-        let located = locate(&virtual_path(&target, b"/srv/app")).unwrap();
-        assert_eq!((located.target, &*located.path), (target, &b"/srv/app"[..]));
     }
     // 空段和 `.` 忽略，相对路径按相对于根目录处理。
     assert_eq!(remote(&virtual_path(&target(), b"//a/./b/")), "/a/b");
@@ -79,7 +82,7 @@ fn path_operations_behave_as_on_local_paths() {
     assert!(file.is_absolute());
 
     // 不同连接、本机路径与虚拟路径之间互不为前缀。
-    let other = virtual_path(&Target::new("bob@devbox").unwrap(), b"/home/alice/project");
+    let other = virtual_path(&Target::connector("other").unwrap(), b"/home/alice/project");
     assert!(!other.starts_with(&root) && !root.starts_with(&other));
     assert!(!Path::new("/home/alice/project").starts_with(&root));
 }
@@ -129,14 +132,10 @@ fn local_paths_are_not_virtual() {
         "/home/alice/project",
         "/dev/null",
         "/dev/null/winc-remote",
-        "/dev/null/winc-remote:/missing-target",
-        "/dev/null/winc-remote:bad target/file",
-        "/dev/null/winc-remote:-oProxyCommand/file",
         "/winc-remote:alice@devbox/file",
         "/dev/zero/winc-remote:alice@devbox/file",
         r"C:\Users\alice",
         r"\\server\share\file",
-        r"\\.\winc-remote--option\file",
     ] {
         let path = Path::new(path);
         assert_eq!(locate(path), None, "{}", path.display());
@@ -153,7 +152,7 @@ fn virtual_paths_are_refused_by_local_only_operations() {
         ensure_local(&file).unwrap_err().kind(),
         io::ErrorKind::Unsupported
     );
-    assert_eq!(display(&file).unwrap(), "alice@devbox:/etc/hosts");
+    assert_eq!(display(&file).unwrap(), "connector+devbox:/etc/hosts");
     assert_eq!(display(Path::new("/etc/hosts")), None);
 }
 
@@ -176,7 +175,7 @@ fn the_virtual_root_lies_under_a_device_file() {
     let file = virtual_path(&target(), b"/etc/hosts");
     assert_eq!(
         file,
-        Path::new("/dev/null/winc-remote:alice@devbox/etc/hosts")
+        Path::new("/dev/null/winc-remote:connector+devbox/etc/hosts")
     );
     // 「不是目录」而非「不存在」：该错误与权限无关。
     let error = std::fs::metadata(&file).unwrap_err();
@@ -191,7 +190,7 @@ fn the_virtual_root_is_a_device_namespace_prefix() {
     let file = virtual_path(&target(), br"/tmp/back\slash");
     assert_eq!(
         file.as_os_str(),
-        r"\\.\winc-remote-alice@devbox\tmp\back%5Cslash"
+        r"\\.\winc-connector-devbox\tmp\back%5Cslash"
     );
     let mut components = file.components();
     let Some(Component::Prefix(prefix)) = components.next() else {
@@ -220,7 +219,7 @@ fn native_and_relative_forms_use_the_remote_spelling() {
     let sibling = virtual_path(&target(), b"/home/alice/project-old/a");
     assert_eq!(relative_lossy(&sibling, &root), None);
     let elsewhere = virtual_path(
-        &Target::new("bob@devbox").unwrap(),
+        &Target::connector("other").unwrap(),
         b"/home/alice/project/a",
     );
     assert_eq!(relative_lossy(&elsewhere, &root), None);

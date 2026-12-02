@@ -24,7 +24,6 @@ terminal-helper-exited = The terminal helper exited
 terminal-helper-version-mismatch = The terminal helper’s version doesn’t match Winc; reinstall Winc
 terminal-process-exited = Process exited (exit code { $code })
 terminal-disconnected = Terminal connection lost
-terminal-preparing = Preparing the terminal on { $host }…
 terminal-restart = Restart
 terminal-restart-confirm = Restart this terminal?
 terminal-restart-confirm-detail = The connection to this terminal was lost. Restarting ends any programs still running in it.
@@ -88,13 +87,7 @@ terminal-paste-confirm = { $count ->
        *[other] Paste { $count } lines into the terminal?
     }
 terminal-paste-confirm-detail = The program in the terminal hasn’t enabled bracketed paste, so each line will run as a separate command right away.
-terminal-upload-started = Sending the clipboard to { $host }…
-terminal-upload-failed = Couldn’t send the clipboard to the remote host: { $error }
-terminal-upload-folder = Folders can’t be pasted into a remote terminal: { $name }
-terminal-upload-too-large = { $size } is too large to send to the remote host ({ $limit } at most)
 terminal-upload-no-image = Couldn’t read the image on the clipboard
-terminal-upload-no-folder = Couldn’t create a folder for it on the remote host
-terminal-upload-elsewhere = Sent to the remote host: { $path }
 terminal-image-paste-failed = Couldn’t paste the clipboard image: { $error }
 terminal-image-saved-elsewhere = Saved the clipboard image to { $path }
 

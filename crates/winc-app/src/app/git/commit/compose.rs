@@ -274,22 +274,22 @@ pub(super) fn has_todo(line: &str) -> bool {
     })
 }
 
-/// 一个仓库中将要提交的范围：提交前检查新增的 TODO 和生成提交信息都按此范围读取改动。
-pub(super) struct PendingScope {
+/// 提交前检查新增 TODO 时，在一个仓库中读取改动的范围。
+struct PendingScope {
     /// 仓库的根目录；`None` 是当前仓库。
-    pub(super) repo: Option<PathBuf>,
+    repo: Option<PathBuf>,
     /// 提交暂存区相对 `HEAD` 的改动（暂存区视图）；否则提交 `tracked` 在工作区中的改动。
-    pub(super) staged: bool,
+    staged: bool,
     /// 勾选的已跟踪文件。
-    pub(super) tracked: Vec<PathBuf>,
+    tracked: Vec<PathBuf>,
     /// 勾选的未跟踪文件：整个文件都是新增内容。
-    pub(super) untracked: Vec<PathBuf>,
+    untracked: Vec<PathBuf>,
 }
 
 impl App {
     /// 返回将要提交的范围：当前仓库在前，其后是一并提交的其他仓库。尚未读取状态或没有要提交的
     /// 内容时返回 `None`。
-    pub(super) fn commit_scopes(&self) -> Option<Vec<PendingScope>> {
+    fn commit_scopes(&self) -> Option<Vec<PendingScope>> {
         let status = self.git.status.as_ref()?;
         let staged = self.git.commit.staging();
         let (mut tracked, mut untracked) = (Vec::new(), Vec::new());

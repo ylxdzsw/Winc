@@ -554,7 +554,7 @@ mod tests {
         // winc 自己的拒绝（文档只读）不是系统的拒绝。
         assert!(!can_retry(local, &denied));
         assert!(!can_retry(local, &io::Error::other("full")));
-        let target = winc_backend::Target::new("host").unwrap();
+        let target = winc_backend::Target::connector("host").unwrap();
         let remote = winc_backend::virtual_path(&target, b"/etc/hosts");
         assert!(!can_retry(&remote, &os_denied));
     }

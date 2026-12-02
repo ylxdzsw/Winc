@@ -396,9 +396,6 @@ impl App {
             MenuTarget::PullMode => (0..winc_config::PullMode::ALL.len())
                 .map(|i| MenuEntry::Item(MenuCommand::PullMode(i), true))
                 .collect(),
-            MenuTarget::AiProtocol => (0..winc_config::AiProtocol::ALL.len())
-                .map(|i| MenuEntry::Item(MenuCommand::AiProtocol(i), true))
-                .collect(),
             MenuTarget::LogPlacement => (0..winc_config::LogPlacement::ALL.len())
                 .map(|i| MenuEntry::Item(MenuCommand::LogPlacement(i), true))
                 .collect(),
@@ -449,8 +446,7 @@ impl App {
                     current,
                     root.is_some(),
                     crate::system::wsl_distributions().len(),
-                    // 每次打开菜单重新读取：用户可能刚修改了 `ssh` 配置。
-                    (self.remote_enabled()).then(crate::app::remote::refresh_hosts),
+                    self.remote_enabled(),
                     root.is_some_and(winc_backend::is_remote),
                 ));
                 self.add_folder_entries(&mut menu);
@@ -950,7 +946,7 @@ impl App {
         let entries = match place {
             Some(path) if winc_backend::is_remote(path) => {
                 let mounted = self.local_folder(path).is_some();
-                without_local_only(entries, self.terminal_enabled(), mounted)
+                without_local_only(entries, mounted)
             }
             _ => entries,
         };
@@ -987,7 +983,6 @@ impl App {
                 | MenuTarget::VimKey(_)
                 | MenuTarget::OpenWorktree
                 | MenuTarget::PullMode
-                | MenuTarget::AiProtocol
                 | MenuTarget::LogPlacement
                 | MenuTarget::DropFolder
                 | MenuTarget::SearchStyle
@@ -1014,7 +1009,6 @@ impl App {
             MenuTarget::VimKey(c) => Some(Setting::VimKey(c)),
             MenuTarget::OpenWorktree => Some(Setting::GitOpenWorktree),
             MenuTarget::PullMode => Some(Setting::GitPullMode),
-            MenuTarget::AiProtocol => Some(Setting::AiProtocol),
             MenuTarget::LogPlacement => Some(Setting::GitLogPlacement),
             MenuTarget::DropFolder => Some(Setting::DropFolder),
             MenuTarget::SearchStyle => Some(Setting::FindInFiles),
@@ -1325,10 +1319,6 @@ impl App {
             }
             MenuCommand::PullMode(i) => {
                 winc_config::PullMode::ALL.get(i) == Some(&self.config.git_pull.unwrap_or_default())
-            }
-            MenuCommand::AiProtocol(i) => {
-                let current = self.config.ai_protocol.unwrap_or_default();
-                winc_config::AiProtocol::ALL.get(i) == Some(&current)
             }
             MenuCommand::LogPlacement(i) => {
                 let current = self.config.git_log_placement.unwrap_or_default();

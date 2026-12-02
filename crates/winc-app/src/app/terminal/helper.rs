@@ -133,7 +133,7 @@ impl App {
     /// （[`App::sync_terminal`]）。
     pub(super) fn start_terminal(&mut self) {
         // 恢复的工作目录可能是原生路径（甚至为空）；不能据此退回本机 shell。
-        if self.editor.root().is_some_and(connector_dir) {
+        if self.editor.root().is_some_and(winc_backend::is_remote) {
             let message = t!("terminal-connector-unsupported");
             self.terminal.clear_wanted();
             self.terminal.run_queue.clear();
@@ -570,7 +570,7 @@ impl App {
         }
         // 只有新建标签时才用到；每次重绘都会运行到这里，不必每次都读取配置和拼接路径。
         // 待建标签的目录中有尚未询问过的 Python 环境时先询问，回答之后再建。
-        let python = (!self.terminal.want.is_empty() && self.terminal_awaited_host().is_none())
+        let python = (!self.terminal.want.is_empty())
             .then(|| self.python_choices())
             .flatten();
         let spawn = python.map(|python| {
@@ -607,27 +607,11 @@ impl App {
                 let id = t.next_id;
                 let dir = if want.is_empty() { cwd.clone() } else { want };
                 let chosen = shells.get(i).cloned().flatten();
-                // 远端的目录只接受在那台主机上检测到的 shell：本机的命令（设置里的、恢复现场
-                // 时记下的）对远端不适用，不传过去，也不再记到标签上。
-                let host = winc_backend::locate(&bytes_path(&dir)).map(|at| at.target);
-                let chosen = match &host {
-                    Some(host) => chosen.filter(|command| {
-                        let known = crate::app::remote::shells(host);
-                        known.iter().any(|shell| shell.command == *command)
-                    }),
-                    None => chosen,
-                };
-                // 设置中的默认 shell 是本机的命令：目录在远端主机上或 WSL 发行版中时不适用，
-                // 新终端进入那台主机或发行版。
                 let shell = match default_shell_applies(&dir, cfg!(windows)) {
                     true => shell.clone(),
                     false => None,
                 };
                 let python = python.get(i).copied().unwrap_or(false);
-                let integrated = match &integration {
-                    Some(_) => Integration::On { prompt, python },
-                    None => Integration::Off,
-                };
                 let shell = chosen.as_deref().or(shell.as_deref());
                 // 在编辑区新建的终端按它将要所在的窗格的大小启动，shell 的第一屏不必重排。
                 let size = editors
@@ -635,7 +619,7 @@ impl App {
                     .copied()
                     .flatten()
                     .map_or(size, |(_, size)| size);
-                let Some(launch) = launch(shell, dir.clone(), cfg!(windows), integrated) else {
+                let Some(launch) = launch(shell, dir.clone(), cfg!(windows)) else {
                     // 混合工作区恢复现场时只跳过 Connector 标签，不向别的 shell 转发输入。
                     refused_connector = true;
                     t.pending_input = None;
@@ -666,7 +650,6 @@ impl App {
                 tab.slack = slack;
                 tab.name = names.get(i).cloned().unwrap_or_default();
                 tab.shell = chosen;
-                tab.remote_target = host;
                 // shell 报告当前目录之前先记下启动目录：此时重启标签或保存现场仍回到这里，
                 // 远端的终端不会因目录为空而换成本机的 shell。
                 tab.cwd = dir;
@@ -767,17 +750,6 @@ impl App {
     }
 
     /// 新终端的工作目录：打开的目录，没有时是家目录（辅助进程按空路径处理）。
-    /// 返回待建的标签所在的、尚未准备完集成脚本和 shell 列表的远端主机：有时这一批在
-    /// [`UserEvent::RemoteShells`] 之后再建。
-    pub(crate) fn terminal_awaited_host(&self) -> Option<winc_backend::Target> {
-        let cwd = self.terminal_cwd();
-        self.terminal.want.iter().find_map(|want| {
-            let dir = if want.is_empty() { &cwd } else { want };
-            let host = winc_backend::locate(&bytes_path(dir))?.target;
-            crate::app::remote::shell_pending(&host).then_some(host)
-        })
-    }
-
     fn terminal_cwd(&self) -> Vec<u8> {
         self.editor
             .root()
@@ -808,22 +780,14 @@ impl App {
                 choices.push(true);
                 continue;
             }
-            let candidates = [".venv", "venv"].map(|name| dir.join(name));
-            // 远端的目录不能在界面线程上查询：按文件树上看得到的目录判断，看不到时不加载，
-            // 不会在没有询问的情况下加载远端的环境。
-            let venv = if winc_backend::is_remote(&dir) {
-                let listed = |venv: &PathBuf| self.known_folder(venv) == Some(true);
-                match candidates.into_iter().find(listed) {
-                    Some(venv) => Some(venv),
-                    None => {
-                        choices.push(false);
-                        continue;
-                    }
-                }
-            } else {
-                let found = |venv: &PathBuf| winc_backend::fs::is_file(venv.join("pyvenv.cfg"));
-                candidates.into_iter().find(found)
-            };
+            if winc_backend::is_remote(&dir) {
+                choices.push(false);
+                continue;
+            }
+            let venv = [".venv", "venv"]
+                .map(|name| dir.join(name))
+                .into_iter()
+                .find(|v| winc_backend::fs::is_file(v.join("pyvenv.cfg")));
             let Some(venv) = venv else {
                 choices.push(true);
                 continue;
@@ -1051,12 +1015,6 @@ impl App {
                     };
                     self.terminal_alert(id, Some(message));
                 }
-                Event::Open {
-                    path,
-                    directory,
-                    line,
-                    col,
-                } => self.terminal_open(id, &path, directory, line, col),
                 // 命令边界由辅助进程切成块再发（`Blocks`）。
                 Event::Command(_) => {}
             },
@@ -1166,11 +1124,6 @@ pub(super) fn default_shell_applies(dir: &[u8], windows: bool) -> bool {
     !winc_backend::is_remote(&dir) && !in_distro
 }
 
-/// Connector 没有交互式终端，是否应拒绝这个目录的终端操作。
-pub(super) fn connector_dir(dir: &std::path::Path) -> bool {
-    winc_backend::locate(dir).is_some_and(|at| at.target.connector_name().is_some())
-}
-
 /// 把 shell 报告的工作目录 `path` 转换为编辑器使用的路径（见 [`reported_path`]）；不采用时返回
 /// `None`。重启标签和恢复现场都使用该目录。
 fn local_cwd(root: Option<&std::path::Path>, path: Vec<u8>) -> Option<Vec<u8>> {
@@ -1227,21 +1180,6 @@ fn integration_dir(config: &winc_config::Config) -> Option<Vec<u8>> {
     let config = winc_config::config_path()?;
     Some(os_bytes(config.parent()?.join("shell").as_os_str()))
 }
-
-/// 返回给终端的环境变量：winc 自己的环境原样传过去，登录 shell 会再读用户的配置补齐 `PATH`，
-/// 不必先向登录 shell 查询一次。
-///
-/// `terminal.prompt` 关了时加上 `WINC_PROMPT=0`，集成脚本就不替换默认的提示符。
-/// 远端主机上的 shell 是否注入集成脚本；本机的 shell 由辅助进程按脚本目录决定。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Integration {
-    /// 不注入：设置里关了，或要运行的是一条命令。
-    Off,
-    /// 注入；`prompt` 为假时不换上 winc 的提示符（`terminal.prompt`），`python` 为假时不加载
-    /// 启动目录中的 Python 环境。
-    On { prompt: bool, python: bool },
-}
-
 /// 新终端的启动方式：程序、参数和工作目录。
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Launch {
@@ -1254,39 +1192,13 @@ pub(super) struct Launch {
 
 /// 返回在目录 `cwd` 新建终端时的启动方式。
 ///
-/// `cwd` 在远端主机上时运行 `ssh` 登录那台主机并进入该目录，见 [`remote_launch`]。
-///
+/// Connector workspaces do not support interactive terminals.
 /// 设置了 `shell` 时运行该命令（分词见 [`super::shells::command_words`]）。在 Windows（`windows`）
 /// 上且 `cwd` 位于 WSL 发行版中时，进入对应的发行版和目录：目录由 `wsl.exe` 的参数指定，进程本身
 /// 从家目录启动。其余情况运行默认 shell。
-pub(super) fn launch(
-    shell: Option<&str>,
-    cwd: Vec<u8>,
-    windows: bool,
-    integration: Integration,
-) -> Option<Launch> {
-    if let Some(at) = winc_backend::locate(&bytes_path(&cwd)) {
-        use winc_backend::remote::{Host, Shell};
-        if at.target.connector_name().is_some() {
-            return None;
-        }
-        // 登录 shell 是 cmd 或 PowerShell 的 Windows 主机：`shell` 是检测到的整条启动命令。
-        let host = winc_backend::remote::host(&at.target);
-        if let Some(Host::Windows(login @ (Shell::Cmd | Shell::PowerShell))) = host {
-            return Some(windows_launch(&at, login, shell));
-        }
-        let ready = crate::app::remote::shell_ready(&at.target);
-        // 只接受那台主机上的绝对路径（由调用方按检测到的 shell 确认）；本机的命令不适用。
-        let shell = shell
-            .and_then(super::shells::program_path)
-            .filter(|path| path.starts_with('/'));
-        return Some(remote_launch(
-            &at,
-            integration,
-            ready,
-            shell.as_deref(),
-            host,
-        ));
+pub(super) fn launch(shell: Option<&str>, cwd: Vec<u8>, windows: bool) -> Option<Launch> {
+    if winc_backend::is_remote(&bytes_path(&cwd)) {
+        return None;
     }
     // Windows 上 `/` 开头的目录来自 WSL 中的 shell，不是 Windows 程序可用的工作目录。
     let cwd = if windows && cwd.first() == Some(&b'/') {
@@ -1325,123 +1237,6 @@ pub(super) fn launch(
         login: false,
         cwd: Vec::new(),
     })
-}
-
-/// 返回在远端主机上的目录 `at` 新建终端时的启动方式：在本机的终端里运行 `ssh`，登录后进入该目录并换
-/// 成那台主机上用户的登录 shell；启用了 shell 集成时一并注入。
-///
-/// 编辑器的连接可以复用时，`ssh` 经它开会话，不再登录；否则是另一条连接，为该主机指定了密钥文件时也
-/// 用它。`RemoteCommand=none` 使配置中的登录命令不与这里的命令冲突。远端的命令先经用户的登录 shell
-/// 解释，写法只用各种 shell 共有的部分，目录包在单引号内；设置中的 `shell` 是本机的命令，不适用。
-fn remote_launch(
-    at: &winc_backend::Location,
-    integration: Integration,
-    ready: bool,
-    shell: Option<&str>,
-    host: Option<winc_backend::remote::Host>,
-) -> Launch {
-    use winc_backend::remote::Host;
-
-    // 集成脚本已写到那台主机上（`ready`）时由其中的启动脚本启动 shell（见
-    // `winc_pty::scripts`），否则直接启动登录 shell。`shell` 是那台主机上的路径，由调用方
-    // 确认过在那台主机上存在。
-    let start = match (integration, shell) {
-        (Integration::On { prompt, python }, _) if ready => {
-            winc_pty::scripts::remote_command(prompt, python, shell, host == Some(Host::Unix))
-        }
-        (_, Some(shell)) => format!("exec {} -l", winc_pty::scripts::single_quoted(shell)),
-        (_, None) => "exec $SHELL -l".to_owned(),
-    };
-    // Windows 主机上用 Git Bash 等登录时，目录写成 `C:/…`：那里的 `cd` 接受这种写法。
-    let dir = host
-        .is_some_and(Host::is_windows)
-        .then(|| winc_backend::host_path::windows_text(&at.path))
-        .flatten()
-        .unwrap_or_else(|| String::from_utf8_lossy(&at.path).into_owned());
-    let dir = dir.replace('\'', r"'\''");
-    let mut args = terminal_ssh_args(at);
-    args.push(format!("cd '{dir}' && {start}"));
-    Launch {
-        program: Some(b"ssh".to_vec()),
-        args: args.into_iter().map(String::into_bytes).collect(),
-        login: false,
-        cwd: Vec::new(),
-    }
-}
-
-/// 返回在登录 shell 为 `login` 的 Windows 主机上的目录 `at` 新建终端时的启动方式。
-///
-/// `command` 是检测到的 shell 的启动命令（见 `shells::remote_windows_shells`），没有时启动登录
-/// shell 本身。远端的命令由登录 shell 解释：cmd 用 `cd /d` 进入目录、`&&` 连接，PowerShell 用
-/// `Set-Location` 和调用运算符 `&`；含空格的程序路径在两者中加不同的引号。
-fn windows_launch(
-    at: &winc_backend::Location,
-    login: winc_backend::remote::Shell,
-    command: Option<&str>,
-) -> Launch {
-    use winc_backend::remote::Shell;
-
-    let words = match command {
-        Some(command) => super::shells::command_words(command),
-        None if login == Shell::Cmd => vec!["cmd.exe".to_owned()],
-        None => vec!["powershell.exe".to_owned(), "-NoLogo".to_owned()],
-    };
-    let dir = winc_backend::host_path::windows_text(&at.path).map(|dir| dir.replace('/', "\\"));
-    let line = if login == Shell::Cmd {
-        let quote = |word: &str| match word.contains([' ', '&', '^', '(', ')']) {
-            true => format!("\"{word}\""),
-            false => word.to_owned(),
-        };
-        let run = words
-            .iter()
-            .map(|word| quote(word))
-            .collect::<Vec<_>>()
-            .join(" ");
-        match dir {
-            Some(dir) => format!("cd /d \"{dir}\" && {run}"),
-            None => run,
-        }
-    } else {
-        let quote = |word: &str| format!("'{}'", word.replace('\'', "''"));
-        let run = words
-            .iter()
-            .map(|word| quote(word))
-            .collect::<Vec<_>>()
-            .join(" ");
-        match dir {
-            Some(dir) => format!("Set-Location -LiteralPath {}; & {run}", quote(&dir)),
-            None => format!("& {run}"),
-        }
-    };
-    let mut args = terminal_ssh_args(at);
-    args.push(line);
-    Launch {
-        program: Some(b"ssh".to_vec()),
-        args: args.into_iter().map(String::into_bytes).collect(),
-        login: false,
-        cwd: Vec::new(),
-    }
-}
-
-/// 返回为远端主机上的终端运行 `ssh` 的参数，最后是主机名和 `--`，其后接远端的命令。
-///
-/// 编辑器的连接可以复用时经它开会话；为该主机指定了密钥文件时用同一个；`RemoteCommand=none` 使
-/// 配置中的登录命令不与这里的命令冲突。
-fn terminal_ssh_args(at: &winc_backend::Location) -> Vec<String> {
-    let mut args: Vec<String> = ["-t", "-o", "RemoteCommand=none"].map(str::to_owned).into();
-    // 编辑器的连接可以复用时经它开会话，不再握手和认证；用不上时 `ssh` 自行单独登录。
-    if let Some(options) = winc_backend::remote::shared(&at.target) {
-        args.extend(options);
-    }
-    // 与编辑器的连接用同一个密钥文件。
-    if let Some(key) = winc_backend::remote::identity(&at.target) {
-        args.extend(["-i".to_owned(), key]);
-    }
-    if let Some(port) = at.target.port() {
-        args.extend(["-p".to_owned(), port.to_string()]);
-    }
-    args.extend([at.target.host().into_owned(), "--".to_owned()]);
-    args
 }
 
 /// 返回给终端的环境变量；`prompt`、`python` 为假时分别加上 `WINC_PROMPT=0`、`WINC_PYTHON=0`，
@@ -1514,11 +1309,7 @@ fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
 /// 消息需要换到哪个终端所在的栏；打开请求在窗口层处理，不切换终端栏。
 fn message_tab(message: &FromHelper) -> Option<u16> {
     match message {
-        FromHelper::Hello { .. }
-        | FromHelper::Event {
-            event: Event::Open { .. },
-            ..
-        } => None,
+        FromHelper::Hello { .. } => None,
         FromHelper::Frame { tab, .. }
         | FromHelper::History { tab, .. }
         | FromHelper::Event { tab, .. }

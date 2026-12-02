@@ -53,7 +53,7 @@ Winc 读作 /wɪŋk/，同 wink（眨眼）。
 | Git | 并排差异（词级高亮）、在一个标签页中查看全部未提交的更改、按块暂存、按行勾选提交、推送、提交图、逐行追溯 |
 | 项目 | 文件树、快速打开、遵循 `.gitignore` 的项目搜索，可在侧栏或对话框中使用，结果以列表或树形显示 |
 | 终端 | 内置终端，支持拆分窗格和标签页组，自动加载项目内的 Python 虚拟环境；在 `.winc/run.json` 中保存运行配置，或在终端中直接运行当前的 Python、shell 脚本 |
-| 远程 | 通过 SSH 或 Connector 在远端主机上编辑、搜索、格式化和使用 Git；SSH 还支持交互式终端，Windows 上可打开 WSL 发行版中的目录 |
+| 远程 | 通过 Connector 在远端主机上编辑、搜索、格式化和使用 Git；Windows 上可打开 WSL 发行版中的目录 |
 | 界面 | 十六套内置的浅色和深色主题，支持用 JSON 文件自定义主题，完整的英文和简体中文界面 |
 | 模块 | Git、终端和远程工作区均可单独关闭；首次启动时在开始页设置外观、主题、语言和模块 |
 | 更新 | 三个平台都有签名的应用内更新，更新后可在应用内查看更新日志 |
@@ -98,10 +98,10 @@ curl --proto '=https' --tlsv1.2 -fLO https://winc.si/releases/arch/install-arch.
 通过 Sayuri Connector 可以浏览和编辑在线计算机上的文件，不需要 SSH 或文件系统挂载。桌面端需要本分支的构建，网关和主机端需要支持 **`spawn-v1`**；只有 `/v1/exec` 的旧版不能传输编辑会话。
 
 1. 在存放文件的计算机上，以应当访问这些文件的账号运行支持 `spawn-v1` 的 Connector 主机进程。不需要预装 `winc-server` 或 `sshd`。Winc 通过主机的 shell（Linux/macOS 使用 `sh`，Windows 使用 PowerShell）识别目标架构，按需上传匹配的服务程序，随后通过同一连接启动服务。
-2. 在笔记本上启用远程模块，在远程主机选择面板中选择 **Connector**，输入 `https://connector.ylxdzsw.com` 的控制端令牌，而不是计算机注册令牌。Windows 上令牌保存在凭据管理器中。控制端令牌可以在连接的计算机上执行命令。
+2. 在笔记本上启用远程模块，选择「连接到远程主机」直接查看在线的 Connector 计算机，输入 `https://connector.ylxdzsw.com` 的控制端令牌，而不是计算机注册令牌。Windows 上令牌保存在凭据管理器中。控制端令牌可以在连接的计算机上执行命令。
 3. 选择计算机，再选择目录。设置凭据后也可运行 `winc connector://contabo/home/me/project` 直接打开目录。
 
-在 Linux 上，Connector 和 SSH 都将服务程序缓存到 `$XDG_CACHE_HOME/winc/server/<摘要>/`；变量未设置、为空或为相对路径时使用 `~/.cache/winc/server/<摘要>/`。缓存目录必须允许执行文件。旧的 `~/.winc-server` 不会被清理。macOS 和 Windows 的缓存位置不变。
+在 Linux 上，Winc 将服务程序缓存到 `$XDG_CACHE_HOME/winc/server/<摘要>/`；变量未设置、为空或为相对路径时使用 `~/.cache/winc/server/<摘要>/`。缓存目录必须允许执行文件。旧的 `~/.winc-server` 不会被清理。macOS 和 Windows 的缓存位置不变。
 
 从源码构建时，`cargo build --locked --release -p winc` 只构建桌面端。用 `cargo xtask server` 构建目标主机的服务程序（例如 Linux x64 用 `cargo xtask server x86_64-unknown-linux-musl`），再将**笔记本**上的 `WINC_SERVER_DIR` 指向 `target/remote-server`，或将 `winc-server-<系统>-<架构>` 文件放在 `winc.exe` 旁边。正式发布包已包含这些文件。
 

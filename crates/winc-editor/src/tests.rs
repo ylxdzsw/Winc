@@ -429,7 +429,7 @@ fn pending_tabs_read_the_file_only_when_loaded() {
 
 #[test]
 fn remote_paths_are_shown_in_the_remote_spelling() {
-    let target = winc_backend::Target::new("alice@devbox").unwrap();
+    let target = winc_backend::Target::connector("devbox").unwrap();
     let root = winc_backend::virtual_path(&target, b"/home/alice/project");
     let file = root.join("src").join("main.rs");
 
@@ -437,17 +437,17 @@ fn remote_paths_are_shown_in_the_remote_spelling() {
     assert_eq!(display_path(&file, Some(&root)), "src/main.rs");
     assert_eq!(
         display_path(&file, None),
-        "alice@devbox:/home/alice/project/src/main.rs"
+        "connector+devbox:/home/alice/project/src/main.rs"
     );
     let elsewhere = winc_backend::virtual_path(&target, b"/etc/hosts");
     assert_eq!(
         display_path(&elsewhere, Some(&root)),
-        "alice@devbox:/etc/hosts"
+        "connector+devbox:/etc/hosts"
     );
     // 本机已打开的目录与远端路径无关。
     assert_eq!(
         display_path(&file, Some(Path::new("/home/alice/project"))),
-        "alice@devbox:/home/alice/project/src/main.rs"
+        "connector+devbox:/home/alice/project/src/main.rs"
     );
 
     // 名字按远端的写法显示：虚拟路径中为表示 `\`、`%` 所做的换算不显示出来。
@@ -455,7 +455,7 @@ fn remote_paths_are_shown_in_the_remote_spelling() {
     let odd = winc_backend::virtual_path(&target, br"/tmp/a\b%.txt");
     assert_eq!(display_name(&odd), r"a\b%.txt");
     let top = winc_backend::virtual_path(&target, b"/");
-    assert_eq!(display_name(&top), "alice@devbox:/");
+    assert_eq!(display_name(&top), "connector+devbox:/");
     // 文件名：根目录没有。
     assert_eq!(file_name(&odd).as_deref(), Some(r"a\b%.txt"));
     assert_eq!(file_name(&top), None);

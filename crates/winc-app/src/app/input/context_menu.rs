@@ -198,12 +198,8 @@ pub enum MenuCommand {
     OpenFolder,
     /// 项目菜单：打开 WSL 发行版中的目录。
     OpenWslFolder(usize),
-    /// 项目菜单：连接到 SSH 主机，输入主机和目录。
+    /// 项目菜单：连接到 Connector 计算机，选择计算机和目录。
     RemoteConnect,
-    /// 项目菜单的 SSH 子菜单：连接 `ssh` 配置中的第几个主机（见 `remote::hosts`）。
-    RemoteHost(usize),
-    /// 项目菜单的 SSH 子菜单：连接没有列出的主机。
-    RemoteOther,
     /// 项目菜单：关闭打开的远端目录并断开到该主机的连接。
     RemoteDisconnect,
     CloseFolder,
@@ -271,9 +267,6 @@ pub enum MenuCommand {
     /// 设置中「拉取方式」菜单的一项，参数为 [`PullMode::ALL`](winc_config::PullMode::ALL) 中的
     /// 序号（从 0 起）。
     PullMode(usize),
-    /// 设置中「接口协议」菜单的一项，参数为 [`AiProtocol::ALL`](winc_config::AiProtocol::ALL)
-    /// 中的序号（从 0 起）。
-    AiProtocol(usize),
     /// 设置页「日志位置」菜单中的第几项（`winc_config::LogPlacement::ALL` 的下标）。
     LogPlacement(usize),
     /// 设置中「拖入目录」菜单的一项，参数为
@@ -849,9 +842,6 @@ impl MenuCommand {
             MenuCommand::PullMode(i) => winc_config::PullMode::ALL
                 .get(i)
                 .map_or("", |&choice| crate::layout::pull_mode_label(choice)),
-            MenuCommand::AiProtocol(i) => {
-                (winc_config::AiProtocol::ALL.get(i)).map_or("", |&choice| choice.name())
-            }
             MenuCommand::LogPlacement(i) => winc_config::LogPlacement::ALL
                 .get(i)
                 .map_or("", |&choice| crate::layout::log_placement_label(choice)),
@@ -901,10 +891,6 @@ impl MenuCommand {
                 .get(i)
                 .map_or("", String::as_str),
             MenuCommand::RemoteConnect => t!("workspace-remote-menu"),
-            MenuCommand::RemoteHost(i) => (crate::app::remote::hosts().get(i))
-                .copied()
-                .unwrap_or_default(),
-            MenuCommand::RemoteOther => t!("workspace-remote-other"),
             MenuCommand::RemoteDisconnect => t!("workspace-remote-disconnect"),
             MenuCommand::CloseFolder => t!("cmd-close-folder"),
             MenuCommand::CloseProject => t!("menu-close-project"),
@@ -1091,8 +1077,6 @@ pub enum MenuTarget {
     OpenWorktree,
     /// 设置的 Git 页中的「拉取方式」。
     PullMode,
-    /// 设置的 AI 页中的「接口协议」。
-    AiProtocol,
     /// 设置页的「日志位置」。
     LogPlacement,
     /// 设置的编辑器页中的「拖入目录」。

@@ -44,8 +44,6 @@ pub enum DialogPart {
     Branch,
     /// 询问对话框的第二个输入框：登录的密码、远程仓库的地址。
     Second,
-    /// 连接对话框的第三个输入框：密钥文件。
-    Third,
     /// 交互式变基的列表（键盘焦点）。
     RebaseList,
     /// 交互式变基列表的第几行。
@@ -58,7 +56,7 @@ pub enum DialogPart {
     RebaseDown,
     /// 「基于」的分支菜单。
     Base,
-    /// 输入框右端的选择按钮：「位置」的选目录，连接对话框中密钥文件的选文件。
+    /// Choose a directory for the location field.
     Change,
     /// 「复制被忽略的文件」（勾选框连同名称都能点）。
     Copy,
@@ -81,10 +79,6 @@ pub struct DialogLayout {
     pub values: Vec<Rect>,
     /// 询问对话框的第二个输入框；其他对话框为空矩形。
     pub second: Rect,
-    /// 连接对话框的第三个输入框；其他对话框为空矩形。
-    pub third: Rect,
-    /// 连接对话框第三个输入框右端选文件的按钮。
-    pub choose: Option<Rect>,
     /// 顶部的标题行。
     pub header: Rect,
     /// 关闭按钮。
@@ -214,8 +208,6 @@ impl DialogLayout {
             message: message.map(at).unwrap_or_default(),
             values: Vec::new(),
             second: Rect::default(),
-            third: Rect::default(),
-            choose: None,
             header: at(header),
             close: at(close),
             labels: labels.into_iter().map(at).collect(),
@@ -299,7 +291,6 @@ impl DialogLayout {
             message: at(message),
             values: rows.iter().map(|&r| at(r)).collect(),
             second: field(1),
-            third: field(2),
             header: at(header),
             close: at(close),
             labels: labels.into_iter().map(at).collect(),
@@ -442,24 +433,9 @@ impl DialogLayout {
         layout
     }
 
-    /// 计算连接远端主机对话框的几何：主机、端口和密钥文件三行，版式与克隆仓库相同；密钥
-    /// 文件一行的右端有选文件的按钮，位置同「位置」一行的目录按钮。
-    pub fn connect_form(window: Rect) -> Self {
-        let mut layout = Self::question(window, 0, 0, 3, false);
-        let rect = layout.third;
-        layout.choose = Some(Rect::new(
-            rect.right() - 2.0 - DIALOG_CHANGE_W,
-            rect.y + 2.0,
-            DIALOG_CHANGE_W,
-            rect.h - 4.0,
-        ));
-        layout
-    }
-
-    /// 输入框右端的选择按钮（[`DialogPart::Change`]）：「位置」的目录按钮，或密钥文件的选文件
-    /// 按钮；没有时为 `None`。
+    /// Location field directory chooser.
     pub fn change(&self) -> Option<Rect> {
-        self.location.map(|(_, change)| change).or(self.choose)
+        self.location.map(|(_, change)| change)
     }
 
     /// 返回 `(x, y)` 处可点击的部件；落在部件之外时返回 `None`。
@@ -471,7 +447,6 @@ impl DialogLayout {
             (self.confirm, DialogPart::Confirm),
             (self.branch, DialogPart::Branch),
             (self.second, DialogPart::Second),
-            (self.third, DialogPart::Third),
             (self.base, DialogPart::Base),
         ];
         // 选择按钮叠在输入框里面，先匹配这一项。

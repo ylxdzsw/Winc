@@ -99,7 +99,7 @@ fn search_folder_picker_starts_at_active_local_file_parent() {
     app.open_path(&dir.join("src/main.rs"));
     assert_eq!(app.search_folder_start(), Some(dir.join("src").as_path()));
 
-    let target = winc_backend::Target::new("example").unwrap();
+    let target = winc_backend::Target::connector("example").unwrap();
     let remote = winc_backend::virtual_path(&target, b"/home/user/main.rs");
     app.editor.active_mut().unwrap().path = Some(remote);
     assert_eq!(app.search_folder_start(), None);

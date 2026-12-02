@@ -99,28 +99,38 @@ pub fn read_project(path: &Path) -> Result<Vec<ProjectFolder>, ProjectError> {
 
 /// 解析项目文件的内容 `text`，相对路径按目录 `dir` 展开；无效或没有目录时返回 `None`。
 ///
-/// 各项的位置写在 `path` 中，远端的另有 `host`；VS Code 也可以写成 `uri`：本机的 `file://`，
-/// 或 SSH 远端的 `vscode-remote://ssh-remote+主机/路径`。`dir` 是远端的虚拟路径时，`path`
+/// 各项的位置写在 `path` 中，远端的另有 `host`；VS Code 的本机目录也可以写成 `file://` URI。
+/// `dir` 是远端的虚拟路径时，`path`
 /// 按 POSIX 的写法解析在同一主机上（见 [`winc_backend::resolve`]）。
 pub fn parse_project(text: &str, dir: &Path) -> Option<Vec<ProjectFolder>> {
+    if winc_backend::is_unsupported_remote(dir) {
+        return None;
+    }
     let (root, _) = Json::parse_jsonc(text)?;
     let entries = root.as_object()?.get("folders")?.as_array()?;
     let folders: Vec<ProjectFolder> = entries
         .iter()
         .filter_map(|entry| {
             let entry = entry.as_object()?;
-            let host = entry.get("host").and_then(Json::as_str);
+            let host = entry.get("host");
             let path = match (host, entry.get("path").and_then(Json::as_str)) {
                 (_, Some("")) => return None,
                 (Some(host), Some(path)) => {
-                    let target = winc_backend::Target::from_id(host)?;
+                    let target = winc_backend::Target::from_id(host.as_str()?)?;
                     winc_backend::virtual_path(&target, path.as_bytes())
                 }
                 (None, Some(path)) => {
+                    if winc_backend::is_unsupported_remote(Path::new(path)) {
+                        return None;
+                    }
                     winc_backend::resolve(dir, path).unwrap_or_else(|| dir.join(path))
                 }
-                (_, None) => foreign::folder_uri(entry.get("uri")?.as_str()?)?,
+                (Some(_), None) => return None,
+                (None, None) => foreign::folder_uri(entry.get("uri")?.as_str()?)?,
             };
+            if winc_backend::is_unsupported_remote(&path) {
+                return None;
+            }
             let name = entry.get("name").and_then(Json::as_str);
             Some(ProjectFolder {
                 path,
@@ -140,6 +150,13 @@ pub fn parse_project(text: &str, dir: &Path) -> Option<Vec<ProjectFolder>> {
 ///
 /// 读写失败时返回对应的 `io::Error`；已有的文件不是有效的 JSON 时返回 `InvalidData`，不覆盖它。
 pub fn write_project(path: &Path, folders: &[PathBuf]) -> io::Result<bool> {
+    winc_backend::ensure_local(path)?;
+    if folders
+        .iter()
+        .any(|p| winc_backend::is_unsupported_remote(p))
+    {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let dir = path.parent().unwrap_or(Path::new(""));
     let old = match std::fs::read_to_string(path) {
         Ok(text) => Some(text),

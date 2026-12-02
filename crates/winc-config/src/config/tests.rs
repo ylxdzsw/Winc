@@ -259,29 +259,29 @@ fn bad_format_settings_are_reported_one_by_one() {
 fn remote_local_folders_are_normalised_and_checked() {
     let (config, problems) = Config::parse(
         r#"{"remote": {"localFolders": {
-                "devbox:/home//me/./proj/../": "Z:\\",
-                "devbox:/home/me": "W:\\",
-                "devbox:2222:/": " /mnt/devbox ",
-                "devbox:/srv": "",
+                "connector+devbox:/home//me/./proj/../": "Z:\\",
+                "connector+devbox:/home/me": "W:\\",
+                "connector+build:/": " /mnt/devbox ",
+                "connector+devbox:/srv": "",
                 "devbox": "Y:\\",
                 "/srv": "X:\\",
                 "-oProxyCommand=x:/": "V:\\",
-                "devbox:/opt": 3
+                "connector+devbox:/opt": 3
             }}}"#,
     );
     assert_eq!(
         config.remote_local_folders,
         BTreeMap::from([
-            ("devbox:/home/me".to_string(), r"Z:\".to_string()),
-            ("devbox:2222:/".to_string(), "/mnt/devbox".to_string()),
+            ("connector+devbox:/home/me".to_string(), r"Z:\".to_string()),
+            ("connector+build:/".to_string(), "/mnt/devbox".to_string()),
         ])
     );
     for expected in [
-        "remote.localFolders.devbox：键应写成「主机:/远端目录」",
-        "remote.localFolders./srv：键应写成「主机:/远端目录」",
-        "remote.localFolders.-oProxyCommand=x:/：键应写成「主机:/远端目录」",
-        "remote.localFolders.devbox:/home/me：与前面的一项是同一个远端目录",
-        "remote.localFolders.devbox:/opt 应为字符串",
+        "remote.localFolders.devbox：键应写成「connector+主机:/远端目录」",
+        "remote.localFolders./srv：键应写成「connector+主机:/远端目录」",
+        "remote.localFolders.-oProxyCommand=x:/：键应写成「connector+主机:/远端目录」",
+        "remote.localFolders.connector+devbox:/home/me：与前面的一项是同一个远端目录",
+        "remote.localFolders.connector+devbox:/opt 应为字符串",
     ] {
         assert!(
             problems.iter().any(|p| p.contains(expected)),
@@ -473,10 +473,9 @@ fn round_trips_through_json() {
         git_log_placement: Some(LogPlacement::Editor),
         git_path: Some("C:\\Tools\\wslgit.exe".to_string()),
         remote_enabled: Some(true),
-        remote_remember_passwords: Some(false),
         remote_local_folders: BTreeMap::from([
-            ("devbox:2222:/home/me".to_string(), r"Z:\".to_string()),
-            ("me@build:/".to_string(), "~/mnt/build".to_string()),
+            ("connector+build:/home/me".to_string(), r"Z:\".to_string()),
+            ("connector+build:/".to_string(), "~/mnt/build".to_string()),
         ]),
         keymap: Some("vscode".to_owned()),
         shortcuts: [
@@ -485,12 +484,6 @@ fn round_trips_through_json() {
         ]
         .into(),
         git_worktree_copy: vec![".env*".to_string(), "config/local.toml".to_string()],
-        git_generate_commit_message: Some(true),
-        ai_protocol: Some(AiProtocol::Messages),
-        ai_base_url: Some("http://localhost:11434/v1".to_string()),
-        ai_model: Some("qwen3".to_string()),
-        ai_api_key: Some("sk-test".to_string()),
-        ai_timeout: Some(120),
         format_on_save: Some(false),
         format_on_save_exclude: vec!["markdown".to_string(), "yaml".to_string()],
         format_commands: BTreeMap::from([(
@@ -941,35 +934,6 @@ fn a_setting_can_be_checked_and_unset_by_name() {
     let mut same = config.clone();
     same.unset("editor.wordWrap");
     assert_eq!(same, config);
-}
-
-/// 写有接口密钥的配置文件只有本人可以读写；没有密钥时保持原有的权限。
-#[cfg(unix)]
-#[test]
-fn a_config_with_an_api_key_is_private() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let dir = std::env::temp_dir().join(format!("winc-config-key-{}", std::process::id()));
-    let path = dir.join("config.json");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(&path, "{}").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
-
-    let plain = Config {
-        tab_width: Some(2),
-        ..Config::default()
-    };
-    plain.save_to(&path, &Config::default()).unwrap();
-    assert_eq!(mode(&path), 0o644);
-    let keyed = Config {
-        ai_api_key: Some("sk-test".into()),
-        ..plain.clone()
-    };
-    keyed.save_to(&path, &plain).unwrap();
-    assert_eq!(mode(&path), 0o600);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// 长行参考线的列：整数且在范围内的项按出现的顺序保留，重复的只留一个，其余的项忽略并逐项报告。

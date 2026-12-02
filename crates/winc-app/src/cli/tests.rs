@@ -63,10 +63,11 @@ fn bad_options_explain_themselves() {
     assert!(args(&["--wait"]).unwrap_err().contains("--wait"));
     assert!(args(&["-h", "--frobnicate"]).unwrap().help);
     assert!(usage().starts_with("用法"));
+    assert!(usage().contains("connector://") && !usage().contains("ssh://"));
 }
 
 /// `-d`、`--diff` 之后的两个参数是要比较的文件（不拆出行号，不当作选项），可以多次给出，可与
-/// 其他目标和 `--wait` 一起使用；不足两个文件时说明原因，不能与 `ssh://` 参数一起使用。
+/// 其他目标和 `--wait` 一起使用；不足两个文件时说明原因，不能与 `connector://` 参数一起使用。
 #[test]
 fn diffs_take_two_files_each() {
     let diff = |left: &str, right: &str| Diff {
@@ -81,8 +82,8 @@ fn diffs_take_two_files_each() {
     for list in [&["-d"][..], &["--diff", "a"]] {
         assert!(args(list).unwrap_err().contains("--diff"), "{list:?}");
     }
-    let mixed = args(&["ssh://host/srv/a.rs", "-d", "a", "b"]).unwrap_err();
-    assert!(mixed.contains("ssh://"), "{mixed}");
+    let mixed = args(&["connector://host/srv/a.rs", "-d", "a", "b"]).unwrap_err();
+    assert!(mixed.contains("connector://"), "{mixed}");
 }
 
 /// 要比较的文件都存在且是文件时才通过检查；目录和不存在的路径说明原因。
@@ -197,19 +198,19 @@ fn winc_links_open_files_at_a_line() {
     assert!(args(&[&format!("{url}/%zz")]).is_err());
 }
 
-/// `ssh://` 参数：主机按 `ssh` 的写法校验，路径按百分号编码解码，末尾的行号和列号拆出；按写法
+/// Connector 参数：路径按百分号编码解码，末尾的行号和列号拆出；按写法
 /// 分出项目目录和文件；写回参数后解析出同样的目标。
 #[test]
-fn ssh_arguments_name_a_remote_folder_and_files() {
-    let host = winc_backend::Target::new("me@devbox:2222").unwrap();
+fn connector_arguments_name_a_remote_folder_and_files() {
+    let host = winc_backend::Target::connector("devbox").unwrap();
     let at = |path: &str, line, col| Target {
         path: winc_backend::virtual_path(&host, path.as_bytes()),
         line,
         col,
     };
     let parsed = args(&[
-        "ssh://me@devbox:2222/home/me/project",
-        "SSH://me@devbox:2222/home/me/project/src/a%20b.py:12:3?x#y",
+        "connector://devbox/home/me/project",
+        "CONNECTOR://devbox/home/me/project/src/a%20b.py:12:3?x#y",
     ])
     .unwrap();
     let (folder, file) = (
@@ -231,53 +232,31 @@ fn ssh_arguments_name_a_remote_folder_and_files() {
         assert_eq!(again.targets, std::slice::from_ref(target));
     }
 
-    // IPv6 地址。
-    let scoped = winc_backend::Target::new("me@[fe80::1%eth0]:2222").unwrap();
-    let parsed = args(&["ssh://me@[fe80::1%25eth0]:2222/srv/app/a.rs:3"]).unwrap();
-    assert_eq!(
-        parsed.targets[0].path,
-        winc_backend::virtual_path(&scoped, b"/srv/app/a.rs")
-    );
-    assert_eq!(parsed.targets[0].line, Some(2));
-
     // 只有一个不带行号的参数是目录；只给出文件时项目是它所在的目录；`%3A` 不当作行号。
     let one = |text: &str| remote_open(&args(&[text]).unwrap().targets).unwrap();
-    let open = one("ssh://me@devbox:2222/srv/app");
+    let open = one("connector://devbox/srv/app");
     assert_eq!(
         (open.folder, open.files),
         (at("/srv/app", None, None).path, vec![])
     );
-    let open = one("ssh://me@devbox:2222/srv/app/main.rs:3");
+    let open = one("connector://devbox/srv/app/main.rs:3");
     let main = at("/srv/app/main.rs", Some(2), None);
     assert_eq!(
         (open.folder, open.files),
         (at("/srv/app", None, None).path, vec![main])
     );
-    let twice = args(&[
-        "ssh://me@devbox:2222/srv/app",
-        "ssh://me@devbox:2222/srv/app",
-    ])
-    .unwrap();
+    let twice = args(&["connector://devbox/srv/app", "connector://devbox/srv/app"]).unwrap();
     assert_eq!(remote_open(&twice.targets).unwrap().files, []);
-    let colon = args(&["ssh://me@devbox:2222/srv/a%3A3"]).unwrap();
+    let colon = args(&["connector://devbox/srv/a%3A3"]).unwrap();
     assert_eq!(colon.targets, [at("/srv/a:3", None, None)]);
 
-    // 主机以 `-` 开头会被 `ssh` 当作选项，不接受；没有路径、编码不完整时同样报错。
-    for bad in [
-        "ssh://-oProxyCommand=x/srv",
-        "ssh://devbox",
-        "ssh://dev box/srv",
-        "ssh://devbox/srv/%zz",
-    ] {
-        assert!(args(&[bad]).is_err(), "{bad}");
-    }
     // 不能与本机路径、其他主机、`--wait` 一起使用；两个互不包含的目录无法决定项目。
     for list in [
-        &["ssh://devbox/srv", "/no/such/local"][..],
-        &["/no/such/local", "ssh://devbox/srv"],
-        &["ssh://devbox/srv", "ssh://other/srv/a.rs:1"],
-        &["-w", "ssh://devbox/srv/a.rs:1"],
-        &["ssh://devbox/srv/a", "ssh://devbox/srv/b"],
+        &["connector://devbox/srv", "/no/such/local"][..],
+        &["/no/such/local", "connector://devbox/srv"],
+        &["connector://devbox/srv", "connector://other/srv/a.rs:1"],
+        &["-w", "connector://devbox/srv/a.rs:1"],
+        &["connector://devbox/srv/a", "connector://devbox/srv/b"],
     ] {
         assert!(args(list).is_err(), "{list:?}");
     }
@@ -288,7 +267,7 @@ fn connector_urls_keep_the_machine_path_and_position() {
     let url = "connector://-Build_9/srv/a%C3%A9%3A2%23:10:4";
     let parsed = args(&[url]).unwrap();
     let open = remote_open(&parsed.targets).unwrap();
-    assert_eq!(open.target.connector_name(), Some("-Build_9"));
+    assert_eq!(open.target.connector_name(), "-Build_9");
     let file = &open.files[0];
     assert_eq!(
         winc_backend::locate(&file.path).unwrap().path,
@@ -304,7 +283,18 @@ fn connector_urls_keep_the_machine_path_and_position() {
     ] {
         assert!(args(&[bad]).is_err());
     }
-    assert!(args(&["connector://box/srv", "ssh://box/srv/file:1"]).is_err());
+    for args_ in [
+        &["SsH://box/path"][..],
+        &["--", "ssh://me@devbox:22/srv"],
+        &["-d", "ssh://box/old", "file"],
+        &["/dev/null/winc-remote:devbox/srv"],
+        &[r"\\.\winc-remote-connector+22\srv"],
+    ] {
+        assert!(
+            args(args_).unwrap_err().contains("connector://"),
+            "{args_:?}"
+        );
+    }
 }
 
 /// 资源管理器在盘符根目录传入的 `"C:\"` 到程序里是 `C:"`：补回结尾的反斜杠。

@@ -210,7 +210,7 @@ fn dragging_out_of_the_window_hands_local_files_to_the_system() {
     // 远程的项不交给系统，仍在窗口内拖动。
     app.panels.tree.dragged_out.clear();
     drag_row(&mut app, notes, lib);
-    let target = winc_backend::Target::new("drag-out").unwrap();
+    let target = winc_backend::Target::connector("drag-out").unwrap();
     app.panels.tree.drag.as_mut().unwrap().paths =
         vec![winc_backend::virtual_path(&target, b"/notes.md")];
     app.on_mouse_move(outside.0, outside.1);

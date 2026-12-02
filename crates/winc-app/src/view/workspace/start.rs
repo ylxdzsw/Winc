@@ -57,7 +57,7 @@ const ACTIONS: &[(StartAction, Action)] = if cfg!(target_os = "macos") {
     ]
 };
 
-/// 返回「开始」一段要显示的操作：[`ACTIONS`]，远程模块开着时加上连接到 SSH 主机。
+/// 返回「开始」一段要显示的操作：[`ACTIONS`]，远程模块开着时加上连接到 Connector 计算机。
 fn actions(app: &App) -> Vec<(StartAction, Action)> {
     let mut actions = ACTIONS.to_vec();
     if app.remote_enabled() {

@@ -173,7 +173,7 @@ impl Git {
     }
 
     /// 仓库是否已经有提交（`HEAD` 指向一个提交）。
-    pub(super) fn born(&self, root: &Path, cancel: &Cancel) -> bool {
+    fn born(&self, root: &Path, cancel: &Cancel) -> bool {
         let mut command = self.command(root);
         command.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
         self.run(&mut command, SHOW_TIMEOUT, cancel).is_ok()

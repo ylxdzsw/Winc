@@ -14,7 +14,8 @@ use std::path::Path;
 
 use super::Metadata;
 use crate::local::{create_temporary, is_desktop, replace_file, sync_dir, sync_file};
-use crate::{locate, remote};
+use crate::path::route;
+use crate::remote;
 
 /// UTF-8 的字节序标记。
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
@@ -96,7 +97,7 @@ pub fn save(
     let path = path.as_ref();
     // 远端：内容传给服务进程，由它在文件所在的机器上执行下面的同一套流程。两个只用于 WSL
     // 的选项不传递。
-    if let Some(at) = locate(path) {
+    if let Some(at) = route(path)? {
         let connection = remote::connection(&at.target)?;
         return connection.save(&at.path, options.bom, options.in_memory, write);
     }

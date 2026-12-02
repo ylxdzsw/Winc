@@ -32,7 +32,6 @@ fn the_git_page_is_listed_only_when_the_module_is_on() {
         Setting::GitTree,
         Setting::GitLineCounts,
         Setting::GitCommitHistory,
-        Setting::GitGenerateCommitMessage,
         Setting::GitCombinedDiff,
         Setting::DiffInline,
         Setting::DiffCollapse,
@@ -43,21 +42,6 @@ fn the_git_page_is_listed_only_when_the_module_is_on() {
         Setting::GitAutoFetch,
     ];
     assert_eq!(rows, expected);
-    // 调用模型的设置在单独的 AI 页，「AI 生成提交信息」的开关在 Git 页。
-    app.settings_show_page(SettingsPage::Ai);
-    let rows: Vec<Setting> = (app.settings_layout().rows.iter())
-        .map(|row| row.setting)
-        .collect();
-    let expected = [
-        Setting::AiBaseUrl,
-        Setting::AiApiKey,
-        Setting::AiProtocol,
-        Setting::AiModel,
-        Setting::AiTimeout,
-    ];
-    assert_eq!(rows, expected);
-    assert!(!app.switch_on(Setting::GitGenerateCommitMessage));
-    app.settings_show_page(SettingsPage::Git);
     // 代理不只管 Git：放在「通用」页的更新旁边，关掉 Git 模块也找得到。
     assert_eq!(Setting::SystemProxy.page(), SettingsPage::General);
     // 「树形显示更改」与提交视图「⋯」菜单里的是同一个开关，记在状态文件里。

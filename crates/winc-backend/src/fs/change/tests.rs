@@ -69,10 +69,13 @@ fn virtual_paths_need_a_connection_and_both_paths_on_one_host() {
     let local = dir.join("local.txt");
     std::fs::write(&local, "x").unwrap();
     let remote = virtual_path(
-        &Target::new("unconnected-change").unwrap(),
+        &Target::connector("unconnected-change").unwrap(),
         b"/tmp/remote.txt",
     );
-    let other = virtual_path(&Target::new("another-host").unwrap(), b"/tmp/remote.txt");
+    let other = virtual_path(
+        &Target::connector("another-host").unwrap(),
+        b"/tmp/remote.txt",
+    );
     let fails = |kind: io::ErrorKind, result: io::Result<()>| {
         assert_eq!(result.unwrap_err().kind(), kind);
     };

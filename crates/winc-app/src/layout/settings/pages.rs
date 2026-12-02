@@ -22,10 +22,6 @@ pub enum SettingsPage {
     Git,
     /// 终端：默认 shell、面板位置、字体、字号、字重和终端行为。
     Terminal,
-    /// 远程：SSH 远程的选项；模块关闭时不列出。
-    Remote,
-    /// AI：模型服务的地址、密钥、接口协议、调用的模型和超时时间。
-    Ai,
     /// 模块：可选模块的开关。
     Modules,
     /// 快捷键：只列出键位，不含设置项，整页由 [`KeysLayout`] 单独布局。
@@ -39,12 +35,11 @@ pub enum SettingsPage {
 pub struct Modules {
     pub git: bool,
     pub terminal: bool,
-    pub remote: bool,
 }
 
 impl SettingsPage {
     /// 全部分类，顺序与分类栏从上到下的顺序一致。
-    pub const ALL: [SettingsPage; 13] = [
+    pub const ALL: [SettingsPage; 11] = [
         SettingsPage::General,
         SettingsPage::Appearance,
         SettingsPage::Editor,
@@ -53,8 +48,6 @@ impl SettingsPage {
         SettingsPage::Format,
         SettingsPage::Git,
         SettingsPage::Terminal,
-        SettingsPage::Remote,
-        SettingsPage::Ai,
         SettingsPage::Modules,
         SettingsPage::Keys,
         SettingsPage::About,
@@ -65,7 +58,6 @@ impl SettingsPage {
         Self::ALL.into_iter().filter(move |&page| match page {
             SettingsPage::Git => modules.git,
             SettingsPage::Terminal => modules.terminal,
-            SettingsPage::Remote => modules.remote,
             _ => true,
         })
     }
@@ -81,8 +73,6 @@ impl SettingsPage {
             SettingsPage::Format => t!("settings-page-format"),
             SettingsPage::Git => t!("settings-page-git"),
             SettingsPage::Terminal => t!("settings-page-terminal"),
-            SettingsPage::Remote => t!("settings-page-remote"),
-            SettingsPage::Ai => t!("settings-page-ai"),
             SettingsPage::Modules => t!("settings-page-modules"),
             SettingsPage::Keys => t!("settings-page-keys"),
             SettingsPage::About => t!("settings-page-about"),
@@ -315,7 +305,6 @@ impl SettingsPage {
                         S::GitTree,
                         S::GitLineCounts,
                         S::GitCommitHistory,
-                        S::GitGenerateCommitMessage,
                     ],
                 ),
                 group(
@@ -337,20 +326,6 @@ impl SettingsPage {
                     ],
                 ),
             ],
-            SettingsPage::Ai => vec![group(
-                t!("settings-group-api"),
-                vec![
-                    S::AiBaseUrl,
-                    S::AiApiKey,
-                    S::AiProtocol,
-                    S::AiModel,
-                    S::AiTimeout,
-                ],
-            )],
-            SettingsPage::Remote => vec![group(
-                t!("settings-group-sign-in"),
-                vec![S::RemoteRememberPasswords],
-            )],
             SettingsPage::Modules => vec![group(
                 t!("settings-page-modules"),
                 vec![S::GitModule, S::TerminalModule, S::RemoteModule],
@@ -485,14 +460,9 @@ impl Setting {
             }
             S::GitCommitHistory | S::GitLineCounts => SettingsPage::Git,
             S::GitRememberCredentials | S::GitTrustAllRepositories => SettingsPage::Git,
-            S::GitGenerateCommitMessage => SettingsPage::Git,
-            S::AiBaseUrl | S::AiApiKey | S::AiProtocol | S::AiModel | S::AiTimeout => {
-                SettingsPage::Ai
-            }
             S::ExplorerMenu | S::FileAssociations => SettingsPage::General,
             S::ExportSettings | S::ImportSettings => SettingsPage::General,
             S::GitModule | S::TerminalModule | S::RemoteModule => SettingsPage::Modules,
-            S::RemoteRememberPasswords => SettingsPage::Remote,
             S::Version | S::Updates | S::ReleaseNotes | S::Website | S::Repository => {
                 SettingsPage::About
             }

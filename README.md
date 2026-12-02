@@ -53,7 +53,7 @@ Measured on macOS; results vary with hardware and system load.
 | Git | Side-by-side diffs with word-level highlights, all uncommitted changes in one tab, staging by hunk, committing selected lines, push, a commit graph, and blame |
 | Project | A file tree, quick open, and project search that follows `.gitignore`, in the sidebar or a dialog, with results as a list or a tree |
 | Terminal | An integrated terminal with split panes and tab groups that loads project Python environments automatically; save run configurations in `.winc/run.json`, or run the current Python or shell script in the terminal |
-| Remote | Edit, search, format, and use Git on remote machines through SSH or Connector. SSH also supports interactive terminals; on Windows, open folders in WSL distributions |
+| Remote | Edit, search, format, and use Git on remote machines through Connector; on Windows, open folders in WSL distributions |
 | Interface | Sixteen built-in light and dark themes, your own themes from JSON files, and a complete interface in English and Simplified Chinese |
 | Modules | Git, the terminal, and remote workspaces can each be turned off; the start page sets up appearance, theme, language, and modules on first launch |
 | Updates | Signed in-app updates on all three platforms, with the release notes shown after each update |
@@ -98,10 +98,10 @@ The portable ZIP keeps settings and state in the `data` folder beside `winc.exe`
 Winc can use a Sayuri Connector controller token to browse and edit files on an online machine. Both the desktop build and a gateway/agent implementing **`spawn-v1`** are required. The older buffered `/v1/exec` endpoint alone is not sufficient. There is no SSH or filesystem mount in this mode.
 
 1. On the machine holding the files, run a `spawn-v1` Connector agent as the account that should own file changes. No preinstalled `winc-server` or `sshd` is needed. Winc starts the host's shell (`sh` on Linux/macOS, PowerShell on Windows), detects the target architecture, uploads the matching bundled server only if missing or out of date, and starts it on the same connection.
-2. On the laptop, enable the remote module, open the remote host picker, and choose **Connector**. Enter a **controller** token for `https://connector.ylxdzsw.com`, not the computer's registration token. On Windows the token is kept in Credential Manager. A controller token grants command execution on the connected machines.
+2. On the laptop, enable the remote module, choose **Connect to Remote Host** to see online Connector machines. Enter a **controller** token for `https://connector.ylxdzsw.com`, not the computer's registration token. On Windows the token is kept in Credential Manager. A controller token grants command execution on the connected machines.
 3. Pick the machine, then the folder. Once credentials are set up you can also open a folder from the command line, for example `winc connector://contabo/home/me/project`.
 
-On Linux, both Connector and SSH cache the uploaded program under `$XDG_CACHE_HOME/winc/server/<digest>/`, or `~/.cache/winc/server/<digest>/` if the variable is unset, empty or relative. The cache must allow execution. A previous `~/.winc-server` directory is left alone. macOS and Windows keep their existing cache location.
+On Linux, Winc caches the uploaded program under `$XDG_CACHE_HOME/winc/server/<digest>/`, or `~/.cache/winc/server/<digest>/` if the variable is unset, empty or relative. The cache must allow execution. A previous `~/.winc-server` directory is left alone. macOS and Windows keep their existing cache location.
 
 For source builds, `cargo build --locked --release -p winc` builds the desktop client **only**. Build the target payloads with `cargo xtask server` (or e.g. `cargo xtask server x86_64-unknown-linux-musl` for a Linux x64 host), then point `WINC_SERVER_DIR` on the **laptop** at `target/remote-server`, or place those `winc-server-<system>-<arch>` files next to `winc.exe`. The normal release packaging already includes them.
 

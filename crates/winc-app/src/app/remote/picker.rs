@@ -1,11 +1,6 @@
 //! 连接远端主机的选择面板：先选主机，连接后浏览其上的目录并打开。
 //!
-//! 两个阶段都显示在快速打开的卡片里（`Picker::remote`）：
-//!
-//! - **主机**：最近打开过的远端目录、已连接的主机、`ssh` 配置中的主机；输入可以筛选，也可以
-//!   直接写 `用户@主机` 或 `主机:目录`。选中最近的目录直接打开，选中主机则连接后进入下一阶段；
-//!   `⇥` 在连接对话框中修改选中主机的地址和端口。最近的目录、只来自最近目录的主机可以用行尾
-//!   的「✕」移除；配置中的主机在最后一行「编辑 SSH 配置文件」打开的文件里修改。
+//! - **主机**：列出 Connector 网关中在线的计算机；输入筛选名称，选中后连接并浏览目录。
 //! - **目录**：列出当前目录的子目录和项目文件，第一行是「打开此目录」。输入用来筛选；输入 `/`
 //!   进入匹配的目录，也可以写绝对路径、`~/…` 或 `../`。`⇥` 进入选中的目录，输入为空时 `⌫` 回到
 //!   上级，`↩` 执行选中的一行，按住 `⌘`（其他系统是 `Ctrl`）的 `↩` 直接打开选中的目录。
@@ -15,18 +10,19 @@
 mod connector;
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use winc_backend::Target;
 use winc_i18n::t;
 use winit::keyboard::{Key, NamedKey};
 
-use super::{After, parse_destination};
+use super::After;
 use crate::app::animation::Card;
 use crate::app::workspace::project::opens_on_host;
 use crate::app::{App, Focus, UserEvent};
-use connector::{Discovery, TokenChange};
+pub(crate) use connector::Discovery;
+use connector::TokenChange;
 
 /// 面板的内容。
 pub(crate) struct RemoteList {
@@ -41,8 +37,6 @@ pub(crate) struct RemoteList {
 
 /// 面板所处的阶段。
 pub(crate) enum Stage {
-    /// 选择主机或最近的远端目录。
-    Hosts,
     /// Discover machines through the fixed Connector gateway.
     Connector(Discovery),
     /// 浏览主机 `target` 上的目录 `dir`（绝对路径，根目录以外不以 `/` 结尾）；`home` 是主目录。
@@ -75,8 +69,6 @@ pub(crate) struct Row {
     /// 其后淡色的说明。
     pub(crate) detail: String,
     pub(crate) icon: RowIcon,
-    /// 行尾是否有「✕」：从最近的记录中移除这一行。
-    pub(crate) removable: bool,
     action: RowAction,
 }
 
@@ -89,9 +81,6 @@ impl Row {
             }
             RowAction::AddHere => Some(t!("workspace-picker-remote-hint-add")),
             RowAction::Enter(_) => Some(t!("workspace-picker-remote-hint-enter")),
-            RowAction::Host(ref target) if target.connector_name().is_none() => {
-                Some(t!("workspace-picker-remote-hint-edit"))
-            }
             _ => None,
         }
     }
@@ -119,28 +108,20 @@ pub(crate) enum RowIcon {
     Project,
     /// 打开着的目录：「打开此目录」一行。
     Open,
-    /// 「编辑 SSH 配置文件」一行。
+    /// 管理 Connector 令牌。
     Config,
 }
 
 /// 选中一行后执行的操作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RowAction {
-    /// 打开最近列表中的远端目录。
-    Recent(PathBuf),
-    /// 打开连接对话框，填写新主机。
-    NewHost,
-    Connector,
+    Refresh,
     Token {
         remove: bool,
     },
     Unavailable(&'static str),
-    /// 在编辑器中打开用户的 `ssh` 配置文件。
-    Config,
-    /// 连接主机，再浏览其上的目录。
-    Host(Target),
-    /// 连接主机并直接打开输入中给出的目录。
-    Destination(Target, String),
+    /// 连接选中的计算机，使用已在网关列表中取得的系统类型。
+    Host(Target, String),
     /// 打开正在浏览的目录。
     OpenHere,
     /// 将正在浏览的目录加入项目。
@@ -248,10 +229,9 @@ fn entries(target: &Target, dir: &str) -> Result<Entries, String> {
 }
 
 impl App {
-    /// 打开面板的主机阶段（命令「连接到 SSH 主机」、项目名菜单、开始页）。
+    /// 打开 Connector 主机列表（连接命令、项目名菜单、开始页）。
     pub(in crate::app) fn open_remote_picker(&mut self) {
-        super::refresh_hosts();
-        self.show_remote_picker(Stage::Hosts);
+        self.discover_connector(TokenChange::None);
     }
 
     /// 打开面板的目录阶段：浏览 `target` 上的目录，从主目录 `home` 开始。
@@ -332,7 +312,6 @@ impl App {
         }
         let adding = list.adding;
         let rows = match &list.stage {
-            Stage::Hosts => self.host_rows(&typed),
             Stage::Connector(discovery) => discovery.rows(&typed),
             Stage::Browse { target, home, dir } => {
                 let (target, home, dir) = (target.clone(), home.clone(), dir.clone());
@@ -345,130 +324,6 @@ impl App {
             list.rows = rows;
         }
         self.prefetch_remote_listing();
-    }
-
-    /// 主机阶段的各行：输入中明确写出的目标、最近的远端目录、已连接和已配置的主机。
-    fn host_rows(&self, typed: &str) -> Vec<Row> {
-        let needle = typed.trim().to_lowercase();
-        let fits = |text: &str| needle.is_empty() || text.to_lowercase().contains(&needle);
-        let mut rows = Vec::new();
-        let mut listed: Vec<String> = Vec::new();
-        // 没有输入时第一行是填写新主机的入口。
-        if needle.is_empty() {
-            rows.push(Row {
-                title: t!("workspace-picker-remote-new").to_owned(),
-                detail: String::new(),
-                icon: RowIcon::Host,
-                removable: false,
-                action: RowAction::NewHost,
-            });
-        }
-
-        if fits("Connector") {
-            rows.push(Row {
-                title: "Connector…".into(),
-                detail: t!("workspace-connector-discover").into(),
-                icon: RowIcon::Host,
-                removable: false,
-                action: RowAction::Connector,
-            });
-        }
-
-        for folder in &self.state.recent {
-            let Some(location) = winc_backend::locate(folder) else {
-                continue;
-            };
-            let full = winc_backend::display(folder).unwrap_or_default();
-            if fits(&full) {
-                rows.push(Row {
-                    title: winc_editor::display_name(folder).into_owned(),
-                    detail: full,
-                    icon: RowIcon::Folder,
-                    removable: true,
-                    action: RowAction::Recent(folder.clone()),
-                });
-            }
-            let host = location.target.as_str();
-            if !listed.iter().any(|known| known == host) {
-                listed.push(host.to_owned());
-            }
-        }
-        // 只来自最近目录的主机可以移除；已连接的、配置里的不由这里的记录决定。
-        let mut kept: Vec<String> = Vec::new();
-        // 已连接的主机排在最前（不必等待连接），其后是最近用过的，再后是只出现在配置里的。
-        let connected = winc_backend::remote::connected();
-        for (at, target) in connected.iter().enumerate() {
-            listed.retain(|known| known != target.as_str());
-            listed.insert(at, target.as_str().to_owned());
-            kept.push(target.as_str().to_owned());
-        }
-        for host in super::hosts() {
-            kept.push(host.to_owned());
-            if !listed.iter().any(|known| known == host) {
-                listed.push(host.to_owned());
-            }
-        }
-        for host in &listed {
-            let Some(target) = Target::from_id(host).filter(|_| fits(host)) else {
-                continue;
-            };
-            // 只标出已连接的主机；选中一行后可用的按键写在行尾，不在每一行重复说明。
-            let mut detail = if winc_backend::remote::is_connected(&target) {
-                t!("workspace-picker-remote-connected")
-            } else {
-                ""
-            }
-            .to_owned();
-            if target.connector_name().is_some() {
-                detail = if detail.is_empty() {
-                    "Connector".into()
-                } else {
-                    format!("Connector · {detail}")
-                };
-            }
-            rows.push(Row {
-                title: target.connector_name().unwrap_or(host).into(),
-                detail,
-                icon: RowIcon::Host,
-                removable: !kept.contains(host),
-                action: RowAction::Host(target),
-            });
-        }
-
-        // 输入本身就是一个目标（`用户@主机`、`主机:目录`），且不是已列出的主机：可以直接连接。
-        // 写了 `@` 或 `:` 的是明确的目标，排在最前；否则排在筛选结果之后。
-        let known = |host: &str| listed.iter().any(|known| known == host);
-        if let Some((target, folder)) = parse_destination(typed)
-            && (!folder.is_empty() || !known(target.as_str()))
-        {
-            let explicit = typed.contains(['@', ':']);
-            let row = Row {
-                title: t!("workspace-picker-remote-connect", host = typed.trim()),
-                detail: String::new(),
-                icon: RowIcon::Host,
-                removable: false,
-                action: match folder {
-                    "" => RowAction::Host(target),
-                    folder => RowAction::Destination(target, folder.to_owned()),
-                },
-            };
-            if explicit {
-                rows.insert(0, row);
-            } else {
-                rows.push(row);
-            }
-        }
-        // 没有输入时最后一行通向配置文件：别名、密钥、跳板机都在那里设置。
-        if needle.is_empty() {
-            rows.push(Row {
-                title: t!("workspace-picker-remote-config").to_owned(),
-                detail: "~/.ssh/config".to_owned(),
-                icon: RowIcon::Config,
-                removable: false,
-                action: RowAction::Config,
-            });
-        }
-        rows
     }
 
     /// 目录阶段的各行：没有输入时是「打开此目录」、上级目录、各个子目录和项目文件，有输入时是
@@ -494,7 +349,6 @@ impl App {
                 title: title.to_owned(),
                 detail: shorten(dir, home),
                 icon: RowIcon::Open,
-                removable: false,
                 action,
             });
             if dir != "/" {
@@ -502,7 +356,6 @@ impl App {
                     title: "..".to_owned(),
                     detail: shorten(&parent(dir), home),
                     icon: RowIcon::Folder,
-                    removable: false,
                     action: RowAction::Up,
                 });
             }
@@ -516,7 +369,6 @@ impl App {
             title: name.to_owned(),
             detail: String::new(),
             icon,
-            removable: false,
             action,
         };
         let folders = matching(&entries.folders, typed).into_iter();
@@ -535,13 +387,6 @@ impl App {
         let list = self.overlays.picker.remote.as_ref()?;
         let typed = self.overlays.picker.input.text();
         match &list.stage {
-            Stage::Hosts if list.rows.is_empty() && typed.trim().is_empty() => {
-                Some(t!("workspace-picker-remote-no-hosts").to_owned())
-            }
-            Stage::Hosts if list.rows.is_empty() => {
-                Some(t!("workspace-picker-remote-invalid-host").to_owned())
-            }
-            Stage::Hosts => None,
             Stage::Connector(discovery) => discovery.message(&list.rows),
             Stage::Browse { target, dir, .. } => {
                 match list.listings.get(&(target.clone(), dir.clone())) {
@@ -565,8 +410,8 @@ impl App {
     /// 正在浏览的主机；主机阶段和面板未打开时为 `None`。显示在输入框的右端。
     pub(crate) fn remote_picker_host(&self) -> Option<&str> {
         match &self.overlays.picker.remote.as_ref()?.stage {
-            Stage::Browse { target, .. } => Some(target.as_str()),
-            Stage::Hosts | Stage::Connector(_) => None,
+            Stage::Browse { target, .. } => Some(target.connector_name()),
+            Stage::Connector(_) => None,
         }
     }
 
@@ -587,32 +432,18 @@ impl App {
         };
         let browsing = match &list.stage {
             Stage::Browse { target, dir, .. } => Some((target.clone(), dir.clone())),
-            Stage::Hosts | Stage::Connector(_) => None,
+            Stage::Connector(_) => None,
         };
         let adding = list.adding;
         match (action, browsing) {
-            (RowAction::Connector, _) => self.discover_connector(TokenChange::None),
+            (RowAction::Refresh, _) => self.open_remote_picker(),
             (RowAction::Token { remove }, _) => self.open_connector_token(remove),
             (RowAction::Unavailable(message), _) => {
                 self.notify(crate::app::NoticeKind::Error, message)
             }
-            (RowAction::Recent(folder), _) => {
+            (RowAction::Host(target, system), _) => {
                 self.close_picker();
-                self.reopen_remote(&folder);
-            }
-            (RowAction::NewHost, _) => {
-                self.close_picker();
-                self.open_connect_dialog("", "", false);
-            }
-            (RowAction::Config, _) => {
-                self.close_picker();
-                self.open_ssh_config();
-            }
-            // 连接在对话框中进行：进度、需要的输入和失败的原因都在那里，成功后回到面板选目录。
-            (RowAction::Host(target), _) => self.connect_from_picker(&target, true),
-            (RowAction::Destination(target, folder), _) => {
-                self.close_picker();
-                self.remote_open(target, folder, After::Open);
+                self.remote_open_on(target, String::new(), After::Browse, Some(system));
             }
             (RowAction::OpenHere, Some((target, dir))) => {
                 self.close_picker();
@@ -648,71 +479,6 @@ impl App {
         }
     }
 
-    /// 关闭面板，在连接对话框中填上 `target`；`start` 为真时立即开始连接，否则留给用户修改。
-    fn connect_from_picker(&mut self, target: &Target, start: bool) {
-        if let Some(name) = target.connector_name() {
-            let system = self.overlays.picker.remote.as_ref().and_then(|list| {
-                let Stage::Connector(Discovery::Ready(machines)) = &list.stage else {
-                    return None;
-                };
-                machines
-                    .iter()
-                    .find(|m| m.name == name)
-                    .map(|m| m.system.clone())
-            });
-            self.close_picker();
-            return self.remote_open_on(target.clone(), String::new(), After::Browse, system);
-        }
-        self.close_picker();
-        let port = target
-            .port()
-            .map(|port| port.to_string())
-            .unwrap_or_default();
-        self.open_connect_dialog(&target.host(), &port, start);
-    }
-
-    /// 点击第 `row` 行行尾的「✕」：从最近的记录中移除这个目录；移除主机时移除其上的所有
-    /// 目录。选中的位置保持不变。
-    pub(in crate::app) fn forget_remote_row(&mut self, row: usize) {
-        let list = self.overlays.picker.remote.as_ref();
-        let item = (self.overlays.picker.hits.get(row))
-            .and_then(|&i| list?.rows.get(i))
-            .filter(|item| item.removable);
-        let folders: Vec<PathBuf> = match item.map(|item| &item.action) {
-            Some(RowAction::Recent(folder)) => vec![folder.clone()],
-            Some(RowAction::Host(target)) => (self.state.recent.iter())
-                .filter(|folder| {
-                    winc_backend::locate(folder).is_some_and(|at| at.target == *target)
-                })
-                .cloned()
-                .collect(),
-            _ => return,
-        };
-        // 移除主机时连同为它指定的密钥文件。
-        let host = match item.map(|item| &item.action) {
-            Some(RowAction::Host(target)) if target.connector_name().is_none() => {
-                Some(target.clone())
-            }
-            _ => None,
-        };
-        let selected = self.overlays.picker.selected;
-        let removed = host.clone();
-        self.update_state(move |state| {
-            folders.iter().for_each(|folder| state.forget(folder));
-            if let Some(host) = &removed {
-                state.set_remote_key(host.as_str(), "");
-            }
-        });
-        if let Some(host) = &host {
-            winc_backend::remote::set_identity(host, None);
-        }
-        self.picker_refresh();
-        self.overlays.picker.selected =
-            selected.min(self.overlays.picker.hits.len().saturating_sub(1));
-        self.relayout();
-        self.request_redraw();
-    }
-
     /// 目录阶段改为浏览 `dir`，清空输入。
     fn remote_picker_go(&mut self, to: String) {
         if let Some(Stage::Browse { dir, .. }) =
@@ -729,15 +495,14 @@ impl App {
     /// 目录阶段按 `Esc`：回到主机面板（上一步），返回真；主机阶段返回假，由调用方关闭面板。
     pub(in crate::app) fn remote_picker_back(&mut self) -> bool {
         let browsing = (self.overlays.picker.remote.as_ref())
-            .is_some_and(|list| !matches!(list.stage, Stage::Hosts));
+            .is_some_and(|list| matches!(list.stage, Stage::Browse { .. }));
         if browsing {
             self.open_remote_picker();
         }
         browsing
     }
 
-    /// 处理面板特有的按键，返回是否已处理。主机阶段 `⇥` 在连接对话框中修改选中的主机；目录
-    /// 阶段 `⇥` 进入选中的目录，输入为空时 `⌫` 回到上级。
+    /// 目录阶段 `⇥` 进入选中的目录，输入为空时 `⌫` 回到上级。
     pub(in crate::app) fn remote_picker_key(&mut self, key: &Key) -> bool {
         let Some(list) = self.overlays.picker.remote.as_ref() else {
             return false;
@@ -745,16 +510,7 @@ impl App {
         let row = (self.overlays.picker.hits.get(self.overlays.picker.selected))
             .and_then(|&i| list.rows.get(i));
         let Stage::Browse { dir, .. } = &list.stage else {
-            let edited = match (key, row.map(|row| &row.action)) {
-                (Key::Named(NamedKey::Tab), Some(RowAction::Host(target)))
-                    if target.connector_name().is_none() =>
-                {
-                    target.clone()
-                }
-                _ => return false,
-            };
-            self.connect_from_picker(&edited, false);
-            return true;
+            return false;
         };
         match key {
             Key::Named(NamedKey::Tab) => {
@@ -861,7 +617,7 @@ mod tests {
         assert_eq!(at("../../../.."), "/");
         assert_eq!(at("./a//b/"), "/home/me/src/a/b");
         assert_eq!(at("/"), "/");
-        assert_eq!(at("/etc/ssh"), "/etc/ssh");
+        assert_eq!(at("/etc/opt"), "/etc/opt");
         assert_eq!(at("~"), "/home/me");
         assert_eq!(at("~/notes"), "/home/me/notes");
         assert_eq!(

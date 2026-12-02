@@ -62,38 +62,18 @@ fn hosts_are_counted_once() {
     assert_eq!(hosts(&names), 2);
 }
 
-/// SSH 登录密码与 Git 凭据属于不同的服务：同名的条目互不覆盖，删除一类不影响另一类，各自
-/// 只列出自己的条目（清除全部时据此只删除这一类）。`用户@主机` 含换行符时不保存。
 #[test]
-fn ssh_passwords_are_kept_apart_from_git_credentials() {
-    let name = "https://apart.credentials.test";
-    let git = credential("me");
-    assert!(save(name, &git));
-    assert!(save_ssh(name, "me@apart", "s3cret"));
-    assert!(find(name, None).as_ref() == Some(&git));
-    assert_eq!(find_ssh(name).unwrap().password, "s3cret");
-    assert!(imp::names(SSH).contains(&name.to_owned()));
-    assert!(imp::names(GIT).contains(&name.to_owned()));
-
-    forget_ssh(name);
-    assert!(find_ssh(name).is_none());
-    assert!(find(name, None).as_ref() == Some(&git));
-    assert!(!imp::names(SSH).contains(&name.to_owned()));
-    forget(name, None);
-    assert!(!save_ssh("bad.credentials.test", "me\n@bad", "s3cret"));
-}
-
-#[test]
-fn replacing_and_removing_a_connector_token_leaves_ssh_credentials_alone() {
+fn replacing_and_removing_a_connector_token_leaves_git_credentials_alone() {
     let gateway = winc_connector::GATEWAY;
     let first = credential("one").password;
     let next = credential("two").password;
-    assert!(save_ssh(gateway, "name", &first));
+    let git = credential("me");
+    assert!(save(gateway, &git));
     assert!(save_connector_token(&first));
     assert!(save_connector_token(&next));
     assert!(connector_token().is_ok_and(|token| token == next));
     assert!(forget_connector_token());
     assert!(connector_token().is_err());
-    assert!(find_ssh(gateway).is_some_and(|c| c.password == first));
-    forget_ssh(gateway);
+    assert!(find(gateway, None).as_ref() == Some(&git));
+    forget(gateway, None);
 }

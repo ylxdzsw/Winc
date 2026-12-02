@@ -1,8 +1,4 @@
-//! Git 的 HTTP(S) 凭据、SSH 登录密码和 Connector 控制端令牌保存在系统凭据存储中，不写入配置文件。
-//!
-//! macOS 为钥匙串，Windows 为凭据管理器，其他 Unix 平台为 Secret Service（D-Bus）。各类条目分属
-//! 不同的服务名，Git 和 SSH 的内容都是用户名、换行符和密码。Git 条目的名称是 `协议://主机`
-//! 或 `协议://用户名@主机`，SSH 条目的名称是连接目标。测试中使用进程内的表，不访问系统的凭据存储。
+//! Git HTTP(S) credentials and the Connector token use separate OS credential store services.
 
 #[cfg(all(target_os = "macos", not(test)))]
 #[path = "credentials/macos.rs"]
@@ -55,8 +51,6 @@ mod imp {
 
 /// Git 的 HTTP(S) 凭据在系统凭据存储中所属的服务名，用户在系统的钥匙串工具中按此名称查找。
 const GIT: &str = "Winc Git";
-/// 远程连接的 SSH 登录密码所属的服务名，与 [`GIT`] 分开：关闭其中一类时只清除这一类。
-const SSH: &str = "Winc SSH";
 /// Controller tokens belong to the gateway, not to individual machines or SSH hosts.
 const CONNECTOR: &str = "Winc Connector";
 
@@ -158,34 +152,6 @@ pub(crate) fn forget_all() -> usize {
         imp::delete(GIT, name);
     }
     hosts(&names)
-}
-
-/// 返回为连接目标 `target` 保存的 SSH 登录密码；`username` 是保存时 `ssh` 提示中的
-/// `用户@主机`，由调用方核对它与这次的提示相同。
-///
-/// 访问系统的凭据存储，可能等待用户解锁钥匙串：应在后台线程调用。
-pub(crate) fn find_ssh(target: &str) -> Option<Credential> {
-    read(SSH, target)
-}
-
-/// 保存连接目标 `target` 的 SSH 登录密码，返回是否成功；`login` 是 `ssh` 提示中的
-/// `用户@主机`，含换行符时不保存。应在后台线程调用（见 [`find_ssh`]）。
-pub(crate) fn save_ssh(target: &str, login: &str, password: &str) -> bool {
-    !login.contains('\n') && imp::set(SSH, target, &format!("{login}\n{password}"))
-}
-
-/// 删除连接目标 `target` 的 SSH 登录密码。应在后台线程调用（见 [`find_ssh`]）。
-pub(crate) fn forget_ssh(target: &str) {
-    imp::delete(SSH, target);
-}
-
-/// 删除全部已保存的 SSH 登录密码，返回删除的条数。应在后台线程调用（见 [`find_ssh`]）。
-pub(crate) fn forget_all_ssh() -> usize {
-    let names = imp::names(SSH);
-    for name in &names {
-        imp::delete(SSH, name);
-    }
-    names.len()
 }
 
 /// 返回条目 `names` 涉及的地址数：同一地址的两个条目只计一次。

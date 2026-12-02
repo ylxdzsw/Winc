@@ -16,7 +16,7 @@ use winc_config::{
 use winc_i18n::t;
 use winc_pty::protocol::ToHelper;
 
-use super::helper::{Integration, Launch, default_shell_applies, environment, launch, os_bytes};
+use super::helper::{Launch, default_shell_applies, environment, launch, os_bytes};
 use super::{HeaderHit, TermTab};
 use crate::app::NoticeKind;
 use crate::app::input::context_menu::menu_below;
@@ -183,7 +183,7 @@ fn run_launch(
     windows: bool,
     mut env: Env,
 ) -> Option<(Launch, Env)> {
-    if super::connector_dir(root) {
+    if winc_backend::is_remote(root) {
         return None;
     }
     let dir = config
@@ -193,7 +193,7 @@ fn run_launch(
     let dir = os_bytes(dir.as_os_str());
     // 默认 shell 是本机的命令：目录在 WSL 发行版中时命令在发行版内运行。
     let shell = shell.filter(|_| default_shell_applies(&dir, windows));
-    let mut launch = launch(shell, dir, windows, Integration::Off)?;
+    let mut launch = launch(shell, dir, windows)?;
     let kind = launch_kind(&launch, windows);
     let mut line = command_line(config, kind);
     let args: Vec<String> = match kind {

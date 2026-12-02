@@ -199,29 +199,6 @@ impl QuestionView {
         }
     }
 
-    /// 返回连接远端主机的对话框内容：主机、端口和密钥文件。
-    pub(crate) fn connect() -> QuestionView {
-        let input = |label, placeholder| QuestionInput { label, placeholder };
-        QuestionView {
-            title: t!("workspace-remote-dialog-title").to_owned(),
-            message: None,
-            message_lines: 0,
-            values: Vec::new(),
-            inputs: vec![
-                input(
-                    t!("workspace-remote-dialog-host"),
-                    t!("workspace-remote-dialog-host-placeholder"),
-                ),
-                input(t!("workspace-remote-dialog-port"), "22"),
-                input(
-                    t!("workspace-remote-dialog-key"),
-                    t!("workspace-remote-dialog-key-placeholder"),
-                ),
-            ],
-            confirm: t!("workspace-remote-dialog-connect"),
-        }
-    }
-
     /// 返回 `prompt` 对应的对话框内容；`origin` 是提出请求的远端主机，排在只读信息的第一行。
     ///
     /// 远端主机上的命令提出的请求，答复会发到那台主机；提示的文字也由它给出，可以写成任何
@@ -341,15 +318,6 @@ impl QuestionView {
     }
 }
 
-/// 输入请求的来源：决定请求何时作废，以及用户取消后由谁提示。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::app) enum Asker {
-    /// 第几个 Git 操作。
-    Git(u64),
-    /// 到远端主机的连接。
-    Remote,
-}
-
 /// 开始接收第 `id` 个操作的输入请求：写入 `questions` 并唤醒界面线程。
 ///
 /// `remember` 表示设置允许记住密码；系统没有可用的凭据存储时不提供。在后台线程中调用。
@@ -406,29 +374,17 @@ impl App {
         if self.git.branch.declined {
             return;
         }
-        self.open_question(Asker::Git(id), question);
-    }
-
-    /// 答复来自 `asker` 的输入请求，规则见 [`App::open_git_question`]。
-    pub(in crate::app) fn open_question(&mut self, asker: Asker, question: Question) {
         let Question {
             prompt,
             reply,
             remember,
         } = question;
-        // 只答复填写它的那个来源：Git 操作和远端连接各问各的，提示的文字来自对方的服务器。
-        let stored = |(from, known, _): &mut (Asker, String, String)| {
-            *from == asker && matches!(&prompt, Prompt::Password { server, .. } if known == server)
+        let stored = |(from, known, _): &mut (u64, String, String)| {
+            *from == id && matches!(&prompt, Prompt::Password { server, .. } if known == server)
         };
         if let Some((_, _, password)) = self.git.branch.password.take_if(stored) {
             let _ = reply.send(password);
             return;
-        }
-        // 连接远端主机的对话框让位给询问，答复之后再回来（见 `connect_dialog_closed`）。
-        if asker == Asker::Remote {
-            self.connect_dialog_steps_aside();
-            // 同一张卡片换了一页：旧的一页淡出，询问淡入。
-            self.turn_card(crate::app::animation::Card::Dialog);
         }
         self.close_form_dialog();
         let (name, focus) = match &prompt {
@@ -444,22 +400,19 @@ impl App {
             | Prompt::Other { .. }
             | Prompt::HostKey { .. } => (TextField::masked(), DialogPart::Branch),
         };
-        self.git.branch.asking = Some((asker, reply));
-        // 登录密码默认不记住；同一次连接中勾选过的，再次询问时保持勾选。
-        let checked = !matches!(prompt, Prompt::SshPassword { .. }) || self.remote_password_kept();
+        self.git.branch.asking = Some((id, reply));
         let offered = remember.is_some();
         self.git.branch.remember = remember;
         // 远端仓库的操作提出的请求：答复会发到那台主机上，对话框标明它。
-        let origin = match asker {
-            Asker::Git(_) => (self.git.root.as_deref())
-                .and_then(winc_backend::locate)
-                .map(|at| at.target.as_str().to_owned()),
-            Asker::Remote => None,
-        };
+        let origin = self
+            .git
+            .root
+            .as_deref()
+            .and_then(winc_backend::locate)
+            .map(|at| at.target.connector_name().to_owned());
         self.show_form_dialog(FormKind::Question(prompt, origin), name, focus);
-        // 「记住密码」借用 `checkout` 一项：HTTP(S) 密码默认勾选，SSH 登录密码见 `checked`。
         if let Some(dialog) = &mut self.overlays.form_dialog {
-            dialog.checkout = offered && checked;
+            dialog.checkout = offered;
         }
     }
 
@@ -495,41 +448,20 @@ impl App {
             let asker = self.git.branch.asking.as_ref().map(|(asker, _)| *asker);
             self.git.branch.password = asker.map(|asker| (asker, server.clone(), password));
         }
-        // 远程连接的登录密码：勾选「记住密码」时记下，连接成功后保存。
-        let login = match (prompt, &self.git.branch.asking) {
-            (Prompt::SshPassword { account, host }, Some((Asker::Remote, _))) => {
-                Some(format!("{account}@{host}"))
-            }
-            _ => None,
-        };
-        let chosen = self.git.branch.remember.is_some() && dialog.checkout;
         if let Some(flag) = self.git.branch.remember.take() {
             flag.store(dialog.checkout, std::sync::atomic::Ordering::Relaxed);
         }
-        if let Some(login) = login {
-            self.keep_remote_password(login, &answer, chosen);
-        }
-        let asker = self.git.branch.asking.take().map(|(asker, reply)| {
+        if let Some((_, reply)) = self.git.branch.asking.take() {
             let _ = reply.send(answer);
-            asker
-        });
-        self.close_form_dialog();
-        // 答复的是连接远端主机时的询问：连接仍在进行，回到连接的对话框。
-        if asker == Some(Asker::Remote) {
-            self.restore_connect_dialog();
         }
+        self.close_form_dialog();
     }
 
     /// 关闭询问对话框时调用：尚未答复的请求按用户取消处理。
-    ///
-    /// 取消一次即取消整件事：`ssh` 在一次询问没有答复后会再问（口令默认问三次）。连接远端
-    /// 主机时直接中止连接；Git 操作此后的询问不再弹出（见 [`App::open_git_question`]）。
     pub(super) fn decline_git_question(&mut self) {
         self.git.branch.remember = None;
-        match self.git.branch.asking.take() {
-            Some((Asker::Git(_), _)) => self.git.branch.declined = true,
-            Some((Asker::Remote, _)) => self.cancel_remote(),
-            None => {}
+        if self.git.branch.asking.take().is_some() {
+            self.git.branch.declined = true;
         }
     }
 
@@ -538,22 +470,12 @@ impl App {
         if self.git.branch.started == id {
             self.git.branch.password = None;
         }
-        self.end_questions(Asker::Git(id));
-    }
-
-    /// 连接结束时调用：关闭未答复的对话框，不按用户取消处理。
-    pub(in crate::app) fn end_remote_questions(&mut self) {
-        (self.git.branch.password).take_if(|(asker, ..)| *asker == Asker::Remote);
-        self.end_questions(Asker::Remote);
-    }
-
-    fn end_questions(&mut self, asker: Asker) {
         if self
             .git
             .branch
             .asking
             .as_ref()
-            .is_some_and(|(at, _)| *at == asker)
+            .is_some_and(|(at, _)| *at == id)
         {
             self.git.branch.asking = None;
             self.git.branch.remember = None;

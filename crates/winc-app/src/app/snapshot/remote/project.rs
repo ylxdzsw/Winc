@@ -39,7 +39,7 @@ pub(super) fn remote_folders_are_added_and_saved_as_a_project() {
     let file = local.join("ops.winc-project");
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
-        text.contains("{ \"host\": \"app-remote-project\", \"path\": "),
+        text.contains("{ \"host\": \"connector+app-remote-project\", \"path\": "),
         "{text}"
     );
     let saved: Vec<_> = (winc_config::read_project(&file).unwrap().into_iter())
@@ -51,7 +51,7 @@ pub(super) fn remote_folders_are_added_and_saved_as_a_project() {
     }
 }
 
-/// 远端主机上的项目文件从面板、`ssh://` 参数、「打开项目」提示和新窗口打开，沿用已有的连接；
+/// 远端主机上的项目文件从面板、`connector://` 参数、「打开项目」提示和新窗口打开，沿用已有的连接；
 /// 不写主机的目录在同一台主机上，相对路径按项目文件所在的目录展开。由
 /// [`super::a_folder_on_a_connected_host_opens_as_the_workspace`] 调用，原因同
 /// [`super::folders_on_a_remote_host_are_not_taken_for_files`]。
@@ -111,7 +111,7 @@ pub(super) fn remote_project_files_open_over_the_connection() {
     assert_eq!(app.extra_folders(), std::slice::from_ref(&extra));
     let url = |path: &Path| {
         let path = path.to_str().unwrap().replace(' ', "%20");
-        std::ffi::OsString::from(format!("ssh://app-remote-workspace{path}"))
+        std::ffi::OsString::from(format!("connector://app-remote-workspace{path}"))
     };
     let parsed = crate::cli::parse([url(&dir.join("a.txt"))]).unwrap();
     app.open_remote(crate::cli::remote_open(&parsed.targets).unwrap());
@@ -120,7 +120,7 @@ pub(super) fn remote_project_files_open_over_the_connection() {
     assert!(remote::is_connected(&target));
     assert_eq!(app.editor.root(), Some(root.as_path()));
 
-    // `ssh://` 参数给出项目文件时打开项目。
+    // `connector://` 参数给出项目文件时打开项目。
     let mut app = blank_app(false);
     app.config.remote_enabled = Some(true);
     let parsed = crate::cli::parse([url(&dir.join("dev.code-workspace"))]).unwrap();

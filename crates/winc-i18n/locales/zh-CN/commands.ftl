@@ -23,7 +23,7 @@ cmd-open-folder = 打开目录…
 cmd-add-folder = 添加目录到项目…
 cmd-save-project-as = 将项目另存为…
 cmd-open-project = 打开项目…
-cmd-remote-connect = 远程：通过 SSH 或 Connector 连接…
+cmd-remote-connect = 远程：通过 Connector 连接…
 cmd-remote-disconnect = 远程：断开连接
 cmd-open-recent = 打开最近的项目…
 cmd-open-wsl-folder = 打开 WSL 目录
@@ -248,7 +248,6 @@ cmd-git-reword-commit = Git：编辑提交说明…
 cmd-git-go-to-child-commit = Git：转到子提交
 cmd-git-go-to-parent-commit = Git：转到父提交
 cmd-git-show-output = Git：显示输出
-cmd-git-generate-commit-message = Git：生成提交信息
 cmd-git-clone = Git：克隆仓库…
 cmd-git-init = Git：初始化仓库
 cmd-git-switch-repository = Git：切换仓库
@@ -340,10 +339,8 @@ cmd-cli-usage =
       winc .                打开当前目录
       winc 文件:行[:列]     打开文件并转到指定行
       winc 新文件           打开尚不存在的文件，保存时创建
-      winc ssh://主机/目录 [ssh://主机/文件:行[:列]]
-                            打开远端主机上的目录和其中的文件（需要启用远程模块）
-      winc connector://计算机/目录
-                            使用已设置的 Connector 控制端令牌打开远端目录
+      winc connector://计算机/目录 [connector://计算机/文件:行[:列]]
+                            打开 Connector 计算机上的目录和文件（需要启用远程模块）
       winc -                读取标准输入（例如 cargo build 2>&1 | winc -）
       -d, --diff 文件1 文件2
                             并排比较两个文件，可多次给出（例如 git difftool：winc -w -d "$LOCAL" "$REMOTE"）
@@ -353,11 +350,11 @@ cmd-cli-usage =
       -v, --version         显示版本号
 cmd-cli-unknown-option = 无法识别的选项「{ $flag }」
 cmd-cli-bad-link = 无法打开链接「{ $link }」：应为 winc://file/ 加绝对路径
-cmd-cli-bad-ssh = 无法打开「{ $link }」：应为 ssh://[用户@]主机[:端口]/绝对路径
+cmd-cli-unsupported-remote = 无法打开「{ $link }」：远程工作区请使用 connector://计算机/绝对路径
 cmd-cli-bad-connector = 无法打开「{ $link }」：应为 connector://计算机/绝对路径
-cmd-cli-ssh-mixed = 远端参数（ssh:// 或 connector://）必须使用相同的主机和连接方式，且不能与本机路径一起使用
-cmd-cli-ssh-one-off = --wait 和 - 不能用于远端参数
-cmd-cli-ssh-folders = 远端参数中只能有一个目录，其余应为其中的文件
+cmd-cli-remote-mixed = 远端参数（connector://）必须使用同一台计算机，不能与本机路径或 --diff 一起使用
+cmd-cli-remote-one-off = --wait 和 - 不能用于远端参数
+cmd-cli-remote-folders = 远端参数中只能有一个目录，其余应为其中的文件
 cmd-cli-wait-needs-file = --wait 需要指定文件
 cmd-cli-diff-needs-files = --diff 需要指定两个文件
 cmd-cli-diff-not-file = 「{ $path }」不存在或不是文件，--diff 只能比较已有的文件

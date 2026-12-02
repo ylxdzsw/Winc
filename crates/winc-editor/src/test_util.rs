@@ -46,7 +46,7 @@ pub(crate) fn loopback(name: &str) -> winc_backend::Target {
     std::thread::spawn(move || {
         let _ = remote::serve(requests, from_server);
     });
-    let target = winc_backend::Target::new(name).unwrap();
+    let target = winc_backend::Target::connector(name).unwrap();
     let connection = remote::Connection::over(replies, to_server).unwrap();
     remote::register(target.clone(), connection);
     target

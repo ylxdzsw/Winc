@@ -23,7 +23,7 @@ cmd-open-folder = Open Folder…
 cmd-add-folder = Add Folder to Project…
 cmd-save-project-as = Save Project As…
 cmd-open-project = Open Project…
-cmd-remote-connect = Remote: Connect via SSH or Connector…
+cmd-remote-connect = Remote: Connect via Connector…
 cmd-remote-disconnect = Remote: Disconnect
 cmd-open-recent = Open Recent…
 cmd-open-wsl-folder = Open WSL Folder
@@ -248,7 +248,6 @@ cmd-git-reword-commit = Git: Edit Commit Message…
 cmd-git-go-to-child-commit = Git: Go to Child Commit
 cmd-git-go-to-parent-commit = Git: Go to Parent Commit
 cmd-git-show-output = Git: Show Output
-cmd-git-generate-commit-message = Git: Generate Commit Message
 cmd-git-clone = Git: Clone Repository…
 cmd-git-init = Git: Initialize Repository
 cmd-git-switch-repository = Git: Switch Repository
@@ -340,10 +339,8 @@ cmd-cli-usage =
       winc .                Open the current folder
       winc file:line[:col]  Open a file and go to that line
       winc new-file         Open a file that doesn’t exist yet; it’s created on save
-      winc ssh://host/folder [ssh://host/file:line[:col]]
-                            Open a folder on a remote host and files in it (needs the Remote module)
-      winc connector://machine/folder
-                            Open a folder through the configured Connector controller token
+      winc connector://machine/folder [connector://machine/file:line[:col]]
+                            Open a folder and files on a Connector machine (requires the Remote module)
       winc -                Read standard input (e.g. cargo build 2>&1 | winc -)
       -d, --diff file1 file2
                             Compare two files side by side; repeatable (e.g. git difftool: winc -w -d "$LOCAL" "$REMOTE")
@@ -353,11 +350,11 @@ cmd-cli-usage =
       -v, --version         Show the version
 cmd-cli-unknown-option = Unrecognized option “{ $flag }”
 cmd-cli-bad-link = Can’t open the link “{ $link }”: expected winc://file/ followed by an absolute path
-cmd-cli-bad-ssh = Can’t open “{ $link }”: expected ssh://[user@]host[:port]/absolute-path
+cmd-cli-unsupported-remote = Can’t open “{ $link }”: use connector://machine/absolute-path for a remote workspace
 cmd-cli-bad-connector = Can’t open “{ $link }”: expected connector://machine/absolute-path
-cmd-cli-ssh-mixed = Remote arguments (ssh:// or connector://) must use the same host and transport and can’t be mixed with local paths
-cmd-cli-ssh-one-off = --wait and - can’t be used with remote arguments
-cmd-cli-ssh-folders = Only one remote argument can be a folder; the others must be files in it
+cmd-cli-remote-mixed = Remote arguments (connector://) must use the same machine and can’t be mixed with local files or --diff
+cmd-cli-remote-one-off = --wait and - can’t be used with remote arguments
+cmd-cli-remote-folders = Only one remote argument can be a folder; the others must be files in it
 cmd-cli-wait-needs-file = --wait requires a file
 cmd-cli-diff-needs-files = --diff requires two files
 cmd-cli-diff-not-file = “{ $path }” doesn’t exist or isn’t a file; --diff compares existing files only

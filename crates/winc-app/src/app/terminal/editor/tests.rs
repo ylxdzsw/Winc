@@ -27,7 +27,7 @@ fn dropped_files_type_the_path_on_their_own_host() {
     } else {
         assert_eq!(dropped_path_text(Path::new("/a b/c")), "'/a b/c' ");
     }
-    let target = winc_backend::Target::new("terminal-drop").unwrap();
+    let target = winc_backend::Target::connector("terminal-drop").unwrap();
     let remote = winc_backend::virtual_path(&target, b"/srv/notes.md");
     assert_eq!(dropped_path_text(&remote), "/srv/notes.md ");
 }
