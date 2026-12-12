@@ -1,5 +1,6 @@
 //! 选择文件、目录的面板（macOS 以外的 Unix 平台）：通过 XDG 桌面门户（xdg-desktop-portal）的
 //! `org.freedesktop.portal.FileChooser` 接口，由桌面环境显示面板，沙盒中的应用也可使用。
+//! 没有门户或文件选择后端时才加载 GTK 3。
 //!
 //! 调用是异步的：`OpenFile`、`SaveFile` 立即返回请求对象，用户选完以后该对象发出 `Response`
 //! 信号。后台线程等待该信号，把结果交给回调。请求对象的路径按门户文档事先算出（连接的唯一名
@@ -11,6 +12,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
+
+mod gtk;
 
 /// 面板的类型：打开或另存为。
 pub enum Choose<'a> {
@@ -36,17 +39,20 @@ fn folder_bytes(dir: &Path) -> Vec<u8> {
     bytes
 }
 
-/// 在后台显示门户的面板，用户选完后以结果调用 `done`。
+/// 在后台显示面板，用户选完后以结果调用 `done`。
 ///
-/// 结果为：选中时 `Ok(Some(路径))`；取消时 `Ok(None)`；门户不可用（没有会话总线、没有安装
-/// xdg-desktop-portal 或其文件选择后端）时 `Err(None)`；其他错误为 `Err(Some(原因))`。
+/// 选中时 `Ok(Some(路径))`；取消时 `Ok(None)`；门户和 GTK 都不可用时 `Err(None)`；
+/// 其他错误为 `Err(Some(原因))`。
 pub fn choose(
     choose: Choose<'_>,
     title: &str,
     done: impl FnOnce(Result<Option<PathBuf>, Option<String>>) + Send + 'static,
 ) {
     let request = Request::from(choose, title);
-    std::thread::spawn(move || done(request.run()));
+    std::thread::spawn(move || match request.run() {
+        Err(None) => gtk::choose(request, done),
+        result => done(result),
+    });
 }
 
 /// `error` 是否表示门户不存在：总线上没有该服务，或服务没有文件选择接口。
@@ -104,7 +110,7 @@ impl Request {
     }
 
     /// 连接会话总线，发起调用，等待用户选择；错误的含义同 [`choose`]。
-    fn run(self) -> Result<Option<PathBuf>, Option<String>> {
+    fn run(&self) -> Result<Option<PathBuf>, Option<String>> {
         // 连不上会话总线：没有桌面会话，也就没有门户。
         let connection = Connection::session().map_err(|_| None)?;
         self.ask(&connection)

@@ -46,6 +46,7 @@ security-framework = { version = "2.11", default-features = false }
 # Wayland 上凭激活令牌把已有窗口切到前台（xdg-activation，见 wayland.rs），接入 winit 的
 # Wayland 连接；这三个库和所需特性都已由 winit 引入，不增加依赖。
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+dlib = "0.5"
 zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"

@@ -1131,7 +1131,7 @@ impl App {
     /// 弹出系统的打开或另存为面板，选择完成后经事件循环回到 `on_picked`。
     ///
     /// macOS 上是系统的面板；Windows 上是系统的文件对话框；其他 Unix 平台通过 XDG 桌面门户由
-    /// 桌面环境显示面板（`portal.rs`），门户不可用时说明原因（`App::pick_failed`）。
+    /// 桌面环境显示面板（`portal.rs`），门户不可用时尝试 GTK 3。
     pub(in crate::app) fn pick(&mut self, kind: Pick) {
         let Some(proxy) = self.link.proxy.clone() else {
             return;
@@ -1365,7 +1365,7 @@ impl App {
         }
     }
 
-    /// 选择面板打不开：按取消处理，并说明原因；没有门户（`error` 为 `None`）时说明替代的办法。
+    /// 选择面板打不开：按取消处理，并说明原因；没有可用面板时说明替代的办法。
     #[cfg(all(unix, not(target_os = "macos")))]
     pub(in crate::app) fn pick_failed(&mut self, kind: Pick, error: Option<&str>) {
         self.on_picked(kind, None);

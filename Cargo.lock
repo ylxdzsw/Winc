@@ -3890,6 +3890,7 @@ dependencies = [
  "block2 0.6.2",
  "cpui-icons",
  "cpui-render",
+ "dlib",
  "ed25519-dalek",
  "libc",
  "notify",
