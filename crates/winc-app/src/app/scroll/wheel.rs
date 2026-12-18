@@ -7,15 +7,9 @@ use super::*;
 
 use winit::event::{MouseScrollDelta, TouchPhase};
 
-/// 鼠标滚轮滚动一格的距离（逻辑像素）；macOS 上不使用。
-///
-/// 依据滚轮一格的增量：Windows 的 `WHEEL_DELTA` 和 Wayland 的 `axis_value120` 都将一格记为 120，
-/// 每单位合 1 逻辑像素。
-#[cfg(not(target_os = "macos"))]
+/// 鼠标滚轮滚动一格的距离（逻辑像素），取 Wayland 的 `axis_value120` 一格的增量。
+#[cfg(not(any(windows, target_os = "macos")))]
 const WHEEL_NOTCH: f32 = 120.0;
-/// Windows 上滚轮一格默认滚动的行数（行），依据 `SPI_GETWHEELSCROLLLINES` 的默认值。
-#[cfg(windows)]
-const WHEEL_LINES: f32 = 3.0;
 
 /// 两次触控板滚动事件的间隔超过该值时视为新的手势（毫秒）。
 ///
@@ -236,8 +230,7 @@ impl App {
     ///
     /// - 终端中为 3 行：每行作为一次滚轮事件发给终端中的程序。
     /// - macOS 上为 3 行：系统按滚动的速度增加每格的行数。
-    /// - Windows 上为 `WHEEL_NOTCH`，按系统设置的行数相对默认的 `WHEEL_LINES` 缩放；设置为
-    ///   一次滚动一屏时为编辑区的一屏。横向按系统设置的字符数，每个字符一个字符宽度。
+    /// - Windows 上按系统设置的行数和编辑区行高滚动，或一次滚动一屏。横向按系统设置的字符数滚动。
     /// - 其他系统上为 `WHEEL_NOTCH`。
     pub(in crate::app) fn wheel_step(&self) -> (f32, f32) {
         let (x, y) = self.pointer.mouse;
@@ -256,7 +249,7 @@ impl App {
             let (rows, chars) = crate::windows::wheel_scroll_amounts();
             let line = self.fonts.line_height;
             let page = (self.layout.text.h - line).max(line);
-            let y = rows.map_or(page, |rows| rows as f32 / WHEEL_LINES * WHEEL_NOTCH);
+            let y = rows.map_or(page, |rows| rows as f32 * line);
             (chars as f32 * self.metrics.cell, y)
         }
         #[cfg(not(any(windows, target_os = "macos")))]
