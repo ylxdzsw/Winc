@@ -24,14 +24,18 @@ impl App {
     /// 空划分，整个窗口按客户区处理。
     #[cfg(windows)]
     pub(in crate::app) fn window_hit_test(&self) -> crate::windows::WindowHitTest {
-        if self.touch_intercepted() || self.settings.open || self.touch.active() {
+        if self.window.title_bar == winc_config::TitleBarStyle::Frameless
+            || self.touch_intercepted()
+            || self.settings.open
+            || self.touch.active()
+        {
             return Default::default();
         }
         // 窗口过程只除以系统 DPI；布局区域需先乘应用缩放，与其输入坐标保持一致。
         let zoom = self.zoom();
         crate::windows::WindowHitTest {
-            caption_height: TOP_BAR_END * zoom,
-            resize_border: if self.window.controls {
+            caption_height: self.layout.top_bar.bottom() * zoom,
+            resize_border: if self.window.title_bar == winc_config::TitleBarStyle::Custom {
                 crate::app::lifecycle::title_bar::RESIZE_EDGE * zoom
             } else {
                 0.0
@@ -107,7 +111,7 @@ impl App {
             self.outline_divider(),
         ];
         // 不由应用绘制标题栏时没有窗口按钮，`window_control_rects` 返回的矩形不对应任何控件。
-        if self.window.controls {
+        if self.window.title_bar == winc_config::TitleBarStyle::Custom {
             client.extend(self.window_control_rects().map(|(r, _)| r));
         }
         client.extend(self.tab_bar_controls());
@@ -134,7 +138,9 @@ impl App {
         if self.panels.sidebar.visible {
             client.push(l.splitter);
         }
-        client.retain(|r| r.w > 0.0 && r.h > 0.0 && r.y < TOP_BAR_END && r.bottom() > 0.0);
+        client.retain(|r| {
+            r.w > 0.0 && r.h > 0.0 && r.y < self.layout.top_bar.bottom() && r.bottom() > 0.0
+        });
         client
     }
 
@@ -591,12 +597,16 @@ impl App {
         if let Some(hit) = hit(self.terminal_hits_at(x, y), x, y) {
             return Target::TerminalHeader(hit);
         }
-        if y < TOP_BAR_END {
+        if y < self.layout.top_bar.bottom() {
             // 前台以外窗格的标签栏控件：按下时先切换到该窗格（见 `on_mouse_down`）。
             if self.background_tab_controls().any(|r| r.contains(x, y)) {
                 return Target::Blocked;
             }
-            return Target::TitleBar;
+            return if self.window.title_bar == winc_config::TitleBarStyle::Frameless {
+                Target::Blocked
+            } else {
+                Target::TitleBar
+            };
         }
         if let Some(part) = self.docked_part_at(x, y) {
             return Target::SearchDock(part);

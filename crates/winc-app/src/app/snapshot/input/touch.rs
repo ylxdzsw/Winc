@@ -91,7 +91,7 @@ fn stale_touch_contact_stops_blocking_the_mouse() {
 #[test]
 fn double_clicks_beside_top_bar_controls_do_not_zoom_the_window() {
     let mut app = document();
-    app.window.controls = true;
+    app.window.title_bar = winc_config::TitleBarStyle::Custom;
     app.relayout();
     app.new_file();
     paint(&mut app);
@@ -116,7 +116,7 @@ fn double_clicks_beside_top_bar_controls_do_not_zoom_the_window() {
 #[test]
 fn the_system_title_bar_leaves_no_window_button_regions_in_the_top_bar() {
     let mut app = document();
-    app.window.controls = false;
+    app.window.title_bar = winc_config::TitleBarStyle::Native;
     app.relayout();
     paint(&mut app);
     // 没有窗口按钮时，左上角控件上方的空白不属于任何控件。
@@ -155,7 +155,7 @@ fn split_with_background_preview(name: &str) -> (App, PathBuf) {
     let dir = sample_folder(name);
     std::fs::write(dir.join("notes.md"), "# Notes\n").unwrap();
     let mut app = app_with(&dir.join("short.rs"), false);
-    app.window.controls = true;
+    app.window.title_bar = winc_config::TitleBarStyle::Custom;
     app.open_path(&dir.join("notes.md"));
     app.run_action(crate::keymap::Action::SplitRight);
     app.open_path(&dir.join("short.rs"));
@@ -212,7 +212,7 @@ fn hovering_a_background_pane_keeps_its_tabs_out_of_the_caption() {
 fn caption_controls_cover_top_bar_targets() {
     let verify = verify_caption_controls;
     let mut app = document();
-    app.window.controls = true;
+    app.window.title_bar = winc_config::TitleBarStyle::Custom;
     app.relayout();
     paint(&mut app);
     verify(&app);
@@ -419,7 +419,7 @@ fn additional_fingers_end_a_scrollbar_drag_without_starting_a_new_action() {
 #[test]
 fn touch_title_bar_starts_on_contact_without_scrolling_or_long_press() {
     let mut app = document();
-    app.window.controls = true;
+    app.window.title_bar = winc_config::TitleBarStyle::Custom;
     app.relayout();
     paint(&mut app);
     let x = app.layout.window.w / 2.0;
@@ -460,7 +460,7 @@ fn touch_window_edges_are_distinct_from_buttons_and_overlays() {
     use crate::app::input::touch::WindowTouch;
     use winit::window::ResizeDirection;
     let mut app = document();
-    app.window.controls = true;
+    app.window.title_bar = winc_config::TitleBarStyle::Custom;
     app.relayout();
     paint(&mut app);
     assert_eq!(
@@ -519,7 +519,7 @@ fn native_touch_caption_matches_application_targets() {
         }
     };
     let mut app = document();
-    app.window.controls = true;
+    app.window.title_bar = winc_config::TitleBarStyle::Custom;
     app.relayout();
     paint(&mut app);
     verify(&app);

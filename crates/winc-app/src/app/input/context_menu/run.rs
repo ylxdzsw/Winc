@@ -364,6 +364,11 @@ impl App {
                     self.set_text_width(width);
                 }
             }
+            MenuTarget::TitleBarStyle => {
+                if let MenuCommand::TitleBarStyle(style) = command {
+                    self.set_title_bar_style(style);
+                }
+            }
             MenuTarget::BackgroundFit => {
                 if let MenuCommand::BackgroundFit(i) = command
                     && let Some(&fit) = winc_config::BackgroundFit::ALL.get(i)

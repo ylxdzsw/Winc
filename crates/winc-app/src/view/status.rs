@@ -348,7 +348,15 @@ pub(super) fn draw_status(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let bar = app.layout.status;
-    frame.surface(bar, p.frame_bg);
+    if bar.h == 0.0 {
+        return;
+    }
+    if app.window.title_bar == winc_config::TitleBarStyle::Frameless {
+        frame.surface(bar, p.editor_bg);
+        frame.rect(Rect::new(bar.x, bar.y, bar.w, 1.0), p.border);
+    } else {
+        frame.surface(bar, p.frame_bg);
+    }
     // Vim 模式的命令行与查找占用整行。
     if app.vim_prompt_open() {
         draw_command_line(app, frame);

@@ -515,7 +515,7 @@ fn bottom_terminal_header_tracks_the_panel_during_sidebar_animation() {
     let mut app = app_with(&dir.join("short.rs"), false);
     app.config.terminal_right = Some(false);
     app.config.terminal_vertical_tabs = Some(false);
-    app.window.controls = true;
+    app.window.title_bar = winc_config::TitleBarStyle::Custom;
     app.set_sidebar(true);
     show_terminal(&mut app, "$ ");
     paint(&mut app);
@@ -552,7 +552,7 @@ fn bottom_terminal_header_tracks_the_panel_during_sidebar_animation() {
 fn a_right_terminal_leaves_room_for_the_window_buttons() {
     let dir = sample_folder("terminal-right-controls");
     let mut app = app_with(&dir.join("short.rs"), false);
-    app.window.controls = true;
+    app.window.title_bar = winc_config::TitleBarStyle::Custom;
     show_terminal(&mut app, "$ ");
     app.config.terminal_right = Some(true);
     app.relayout();
@@ -1212,6 +1212,7 @@ fn snapshot_terminal_right() {
     let dir = sample_folder("terminal-right-shot");
     for dark in [false, true] {
         let mut app = app_with(&dir.join("short.rs"), dark);
+        app.sync_title_bar();
         app.config.terminal_right = Some(true);
         show_terminal(
             &mut app,

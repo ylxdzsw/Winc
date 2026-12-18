@@ -96,7 +96,8 @@ impl App {
         }
 
         // 应用绘制标题栏时，顶栏空白处的右键弹出系统的窗口菜单；窗口系统不支持时没有菜单。
-        if self.window.controls && self.over_title_bar(x, y) {
+        if self.window.title_bar == winc_config::TitleBarStyle::Custom && self.over_title_bar(x, y)
+        {
             if let Some(window) = &self.window.handle {
                 let zoom = f64::from(self.zoom());
                 let at = winit::dpi::LogicalPosition::new(f64::from(x) * zoom, f64::from(y) * zoom);
@@ -417,6 +418,13 @@ impl App {
             MenuTarget::DefaultShell => default_shell_menu(self.terminal.shells.len()),
             MenuTarget::Zoom => zoom_menu(),
             MenuTarget::BackgroundImage => background_menu(),
+            MenuTarget::TitleBarStyle => {
+                use winc_config::TitleBarStyle::*;
+                [Custom, Native, Frameless]
+                    .into_iter()
+                    .map(|style| MenuEntry::Item(MenuCommand::TitleBarStyle(style), true))
+                    .collect()
+            }
             MenuTarget::BackgroundFit => background_fit_menu(),
             MenuTarget::TextWidth => text_width_menu(),
             MenuTarget::SplitPreviewPosition => [false, true]
@@ -991,6 +999,7 @@ impl App {
                 | MenuTarget::SmoothCaret
                 | MenuTarget::Zoom
                 | MenuTarget::BackgroundImage
+                | MenuTarget::TitleBarStyle
                 | MenuTarget::BackgroundFit
                 | MenuTarget::TextWidth
                 | MenuTarget::SplitPreviewPosition
@@ -1017,6 +1026,7 @@ impl App {
             MenuTarget::SmoothCaret => Some(Setting::SmoothCaret),
             MenuTarget::Zoom => Some(Setting::Zoom),
             MenuTarget::BackgroundImage => Some(Setting::BackgroundImage),
+            MenuTarget::TitleBarStyle => Some(Setting::TitleBarStyle),
             MenuTarget::BackgroundFit => Some(Setting::BackgroundFit),
             MenuTarget::TextWidth => Some(Setting::TextWidth),
             MenuTarget::SplitPreviewPosition => Some(Setting::SplitPreviewPosition),
@@ -1371,6 +1381,9 @@ impl App {
             MenuCommand::TextWidth(i) => {
                 winc_config::TextWidth::ALL.get(i)
                     == Some(&self.config.markdown_text_width.unwrap_or_default())
+            }
+            MenuCommand::TitleBarStyle(style) => {
+                self.config.ui_title_bar_style.unwrap_or_default() == style
             }
             MenuCommand::BackgroundFit(i) => {
                 winc_config::BackgroundFit::ALL.get(i)

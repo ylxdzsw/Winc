@@ -585,7 +585,7 @@ fn a_drawn_title_bar_has_window_buttons_and_resize_edges() {
     let app = winc.app(a);
     paint(app);
     assert_eq!(app.layout.controls, Rect::default(), "默认用系统的标题栏");
-    app.window.controls = true;
+    app.window.title_bar = winc_config::TitleBarStyle::Custom;
     app.relayout();
     paint(app);
     let controls = app.layout.controls;
@@ -642,7 +642,7 @@ fn a_drawn_title_bar_has_window_buttons_and_resize_edges() {
 fn a_full_screen_window_has_no_window_buttons_or_resize_edges() {
     let (mut winc, a, _, dir) = two_windows("windows-full-screen");
     let app = winc.app(a);
-    app.window.controls = true;
+    app.window.title_bar = winc_config::TitleBarStyle::Custom;
     app.relayout();
     paint(app);
     let (controls, tabs) = (app.layout.controls, app.layout.tabs);
@@ -683,24 +683,33 @@ fn a_full_screen_window_has_no_window_buttons_or_resize_edges() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// 「使用系统标题栏」（macOS 以外的平台）：开关马上生效，顶栏右端的窗口按钮随之去掉或回来。
+/// 标题栏样式切换立即更新按钮、窗口边缘和布局。
 #[cfg(not(target_os = "macos"))]
 #[test]
 fn the_title_bar_setting_applies_at_once() {
-    use crate::layout::Setting;
+    use winc_config::TitleBarStyle::*;
 
     let (mut winc, a, _, dir) = two_windows("windows-title-bar-setting");
     let app = winc.app(a);
     app.sync_title_bar();
-    app.relayout();
-    assert!(app.window.controls && app.layout.controls.w > 0.0);
-    assert!(!app.switch_on(Setting::SystemTitleBar));
-    app.settings_toggle(Setting::SystemTitleBar);
-    assert_eq!(app.config.ui_native_title_bar, Some(true));
-    assert!(!app.window.controls);
+    assert_eq!(
+        app.window.title_bar,
+        if cfg!(target_os = "linux") {
+            Frameless
+        } else {
+            Custom
+        }
+    );
+    app.set_title_bar_style(Custom);
+    assert!(app.layout.controls.w > 0.0);
+    app.set_title_bar_style(Frameless);
     assert_eq!(app.layout.controls, Rect::default());
-    app.settings_toggle(Setting::SystemTitleBar);
-    assert!(app.window.controls && app.layout.controls.w > 0.0);
+    assert_eq!(app.layout.top_bar.y, 0.0);
+    assert_eq!(app.layout.editor.right(), app.layout.window.right());
+    assert_eq!(app.resize_edge_at(0.0, 0.0), None);
+    app.set_title_bar_style(Native);
+    assert_eq!(app.layout.controls, Rect::default());
+    assert_eq!(app.layout.top_bar.y, ISLAND_MARGIN);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

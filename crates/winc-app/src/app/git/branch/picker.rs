@@ -608,7 +608,7 @@ impl App {
                 return;
             };
             let bottom = item.y - GIT_PICKER_GAP;
-            let room = bottom - crate::theme::TOP_BAR_END;
+            let room = bottom - self.layout.top_bar.bottom();
             let w = STATUS_PICKER_W.min(most);
             let h = height(chrome + list(room));
             let x = (item.right() - w).min(window.right() - 8.0 - w).max(8.0);

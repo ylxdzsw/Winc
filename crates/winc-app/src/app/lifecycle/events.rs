@@ -68,7 +68,8 @@ impl ApplicationHandler<UserEvent> for App {
 
         // 由应用绘制标题栏时不使用系统的边框和标题栏（见 `App::sync_title_bar`）。
         self.sync_title_bar();
-        attributes = attributes.with_decorations(!self.window.controls);
+        attributes = attributes
+            .with_decorations(self.window.title_bar == winc_config::TitleBarStyle::Native);
         // Windows 上去除系统边框的窗口默认没有阴影，与其他窗口重叠时无法区分边界。
         #[cfg(windows)]
         {

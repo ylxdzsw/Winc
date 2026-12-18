@@ -55,7 +55,7 @@ impl App {
         let trust_all = old.git_trust_all_repositories != new.git_trust_all_repositories;
         let forget_credentials = old.git_remember_credentials != Some(false)
             && new.git_remember_credentials == Some(false);
-        let title_bar = old.ui_native_title_bar != new.ui_native_title_bar;
+        let title_bar = old.ui_title_bar_style != new.ui_title_bar_style;
         let stop_terminal =
             old.terminal_enabled != new.terminal_enabled && new.terminal_enabled == Some(false);
         let stop_remote =

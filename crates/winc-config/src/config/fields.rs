@@ -392,18 +392,20 @@ const UI: &[Field] = &[
         },
     },
     Field {
-        // `titleBarStyle` 在配置中是字符串，读入后只保留是否用系统的标题栏。
         key: "titleBarStyle",
         read: |config, value, name, problems| match value.as_str() {
-            Some("custom") => config.ui_native_title_bar = Some(false),
-            Some("native") => config.ui_native_title_bar = Some(true),
+            Some("custom") => config.ui_title_bar_style = Some(TitleBarStyle::Custom),
+            Some("native") => config.ui_title_bar_style = Some(TitleBarStyle::Native),
+            Some("frameless") => config.ui_title_bar_style = Some(TitleBarStyle::Frameless),
             _ => problems.push(t!("config-title-bar-style-invalid", name = name)),
         },
         write: |config| {
-            let native = config.ui_native_title_bar?;
-            Some(Json::String(
-                if native { "native" } else { "custom" }.into(),
-            ))
+            let value = match config.ui_title_bar_style? {
+                TitleBarStyle::Custom => "custom",
+                TitleBarStyle::Native => "native",
+                TitleBarStyle::Frameless => "frameless",
+            };
+            Some(Json::String(value.into()))
         },
     },
 ];

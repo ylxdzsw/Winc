@@ -179,24 +179,44 @@ pub fn draw(app: &mut App, frame: &mut Frame<'_>) {
     draw_tab_drop(app, frame);
     // 最大化、还原途中面板盖在编辑区上面：编辑区的圆角先修整好，面板再画在上面。
     let covered = app.terminal.grow.is_some();
-    if covered {
+    let frameless = app.window.title_bar == winc_config::TitleBarStyle::Frameless;
+    if covered && !frameless {
         round_editor_corners(app, frame);
     }
     terminal::draw_terminal(app, frame);
     // 最大化的 Git 面板盖在侧栏和编辑区上面：两者的圆角先修整好，面板再画在上面。
     let git_full = app.git.panel.full && app.git_panel_shown();
-    if git_full {
+    if frameless {
+        // Thin panel separators share the centers of the wider resize targets.
+        // Draw before Git so its maximized panel covers the dividers below it.
+        for r in [layout.splitter, layout.terminal_divider] {
+            if r.w > 0.0 && r.h > 0.0 {
+                let line = if r.w < r.h {
+                    Rect::new(r.x + r.w / 2.0, r.y, 1.0, r.h)
+                } else {
+                    Rect::new(r.x, r.y + r.h / 2.0, r.w, 1.0)
+                };
+                frame.rect(line, app.palette.border);
+            }
+        }
+    } else if git_full {
         round_editor_corners(app, frame);
         if layout.sidebar.right() > 0.0 {
             frame.round_surface_corners(layout.sidebar, RADIUS_ISLAND, app.palette.frame_bg);
         }
     }
     git::panel::draw_git_panel(app, frame);
+    if frameless && layout.git_panel.h > 0.0 {
+        let r = layout.git_panel;
+        frame.rect(Rect::new(r.x, r.y, r.w, 1.0), app.palette.border);
+    }
     // 侧栏开关和窗口按钮画在终端之上：面板在右边、最大化且侧栏收起时伸到它们下面。
     draw_sidebar_button(app, frame);
     draw_window_controls(app, frame);
     draw_status(app, frame);
-    draw_island_corners(app, frame, !covered && !git_full, !git_full);
+    if !frameless {
+        draw_island_corners(app, frame, !covered && !git_full, !git_full);
+    }
     draw_file_drop(app, frame);
     draw_tree_overflow_closing(app, frame);
     draw_tree_overflow(app, frame);
@@ -563,8 +583,7 @@ fn field_box(
 
 /// 侧栏中空列表说明的居中范围（逻辑像素）：顶栏以下的整个侧栏。
 fn sidebar_span(app: &App) -> Rect {
-    let s = app.layout.sidebar;
-    Rect::new(s.x, TOP_BAR_END, s.w, (s.bottom() - TOP_BAR_END).max(0.0))
+    app.panel_rect()
 }
 
 /// 空状态说明和下面按钮之间的距离（逻辑像素）：比说明的两行之间宽，看得出按钮不是说明的一部分。

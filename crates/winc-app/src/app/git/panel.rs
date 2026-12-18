@@ -12,7 +12,7 @@ use winc_editor::{Document, DocumentId, Editor};
 
 use crate::app::scroll::set_scroll_line;
 use crate::app::{App, Clock, Focus};
-use crate::theme::{ISLAND_GAP, ISLAND_MARGIN};
+use crate::theme::ISLAND_GAP;
 
 /// 面板标题行的高度（逻辑像素）：与终端面板的标题行相同，容纳 24 像素高的按钮。
 pub(crate) const PANEL_HEADER: f32 = 32.0;
@@ -500,7 +500,7 @@ impl App {
     /// 之间；记录的高度与排出的高度一致。
     pub(in crate::app) fn drag_git_panel(&mut self, wanted: f32) {
         let panel = self.layout.git_panel;
-        let room = panel.bottom() - self.layout.editor.y - EDITOR_MIN - ISLAND_GAP;
+        let room = panel.bottom() - self.layout.editor.y - EDITOR_MIN - self.layout.panel_gap;
         let h = wanted.clamp(MIN_HEIGHT, room.max(MIN_HEIGHT));
         self.git.panel.height = Some(h.round());
         self.relayout();
@@ -533,20 +533,20 @@ impl App {
         if !shown {
             return;
         }
-        // 左右与侧栏、编辑区的卡片对齐：窗口两侧各留 `ISLAND_MARGIN`。
-        let (left, right) = (ISLAND_MARGIN, l.window.right() - ISLAND_MARGIN);
+        // 左右与侧栏、编辑区对齐。
+        let (left, right) = (l.top_bar.y, l.top_bar.right());
         let bottom = l.editor.bottom();
         if full {
             let top = l.top_bar.bottom();
             l.git_panel = Rect::new(left, top, right - left, bottom - top);
             return;
         }
-        let room = l.editor.h - EDITOR_MIN - ISLAND_GAP;
+        let room = l.editor.h - EDITOR_MIN - l.panel_gap;
         if room < MIN_HEIGHT {
             return;
         }
         let h = height.clamp(MIN_HEIGHT, room);
-        let cut = ((h + ISLAND_GAP) * share).round();
+        let cut = ((h + l.panel_gap) * share).round();
         for rect in [
             &mut l.editor,
             &mut l.gutter,
@@ -557,10 +557,15 @@ impl App {
         ] {
             rect.h = (rect.h - cut).max(0.0);
         }
-        l.git_panel = Rect::new(left, bottom - cut + ISLAND_GAP, right - left, h);
+        l.git_panel = Rect::new(left, bottom - cut + l.panel_gap, right - left, h);
         // 过渡中上沿不能拖。
         if share >= 1.0 {
-            l.git_divider = Rect::new(left, bottom - cut, right - left, ISLAND_GAP);
+            l.git_divider = Rect::new(
+                left,
+                bottom - cut + (l.panel_gap - ISLAND_GAP) / 2.0,
+                right - left,
+                ISLAND_GAP,
+            );
         }
     }
 }

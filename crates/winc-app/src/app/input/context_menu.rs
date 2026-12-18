@@ -298,6 +298,8 @@ pub enum MenuCommand {
     /// 设置中「背景显示方式」菜单的一项，参数为
     /// [`BackgroundFit::ALL`](winc_config::BackgroundFit::ALL) 中的序号（从 0 起）。
     BackgroundFit(usize),
+    /// 窗口标题栏样式。
+    TitleBarStyle(winc_config::TitleBarStyle),
     /// [`TextWidth::ALL`](winc_config::TextWidth::ALL) 中的序号（从 0 起）。
     TextWidth(usize),
     /// 分栏时预览是否位于左侧。
@@ -883,6 +885,7 @@ impl MenuCommand {
             MenuCommand::TextWidth(i) => winc_config::TextWidth::ALL
                 .get(i)
                 .map_or("", |&choice| crate::layout::text_width_label(choice)),
+            MenuCommand::TitleBarStyle(style) => crate::layout::title_bar_style_label(style),
             MenuCommand::BackgroundFit(i) => winc_config::BackgroundFit::ALL
                 .get(i)
                 .map_or("", |&choice| crate::layout::background_fit_label(choice)),
@@ -1095,6 +1098,8 @@ pub enum MenuTarget {
     BackgroundImage,
     /// 设置的外观页中的「背景显示方式」。
     BackgroundFit,
+    /// 设置的外观页中的「标题栏样式」。
+    TitleBarStyle,
     /// 设置中「Markdown 预览正文宽度」的选项菜单。
     TextWidth,
     /// 选择分栏时预览所在的一侧。

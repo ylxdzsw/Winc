@@ -372,7 +372,8 @@ impl App {
     /// 返回侧栏中顶栏以下的区域，搜索面板绘制在这里。
     pub(crate) fn panel_rect(&self) -> Rect {
         let s = self.layout.sidebar;
-        Rect::new(s.x, TOP_BAR_END, s.w, (s.bottom() - TOP_BAR_END).max(0.0))
+        let top = self.layout.sidebar_header.y;
+        Rect::new(s.x, top, s.w, (s.bottom() - top).max(0.0))
     }
 
     /// 返回搜索面板各部分的布局。

@@ -68,6 +68,12 @@ impl App {
         } else if setting == Setting::TextWidth {
             let choice = self.config.markdown_text_width.unwrap_or_default();
             (crate::layout::text_width_label(choice).to_owned(), false)
+        } else if setting == Setting::TitleBarStyle {
+            let style = self.config.ui_title_bar_style.unwrap_or_default();
+            (
+                crate::layout::title_bar_style_label(style).to_owned(),
+                false,
+            )
         } else if setting == Setting::BackgroundFit {
             let choice = self.config.ui_background_fit.unwrap_or_default();
             (

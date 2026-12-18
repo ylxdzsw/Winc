@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Title bar style names in the appearance settings.
+pub fn title_bar_style_label(style: winc_config::TitleBarStyle) -> &'static str {
+    use winc_config::TitleBarStyle::*;
+    match style {
+        Custom => t!("settings-title-bar-custom"),
+        Native => t!("settings-title-bar-native"),
+        Frameless => t!("settings-title-bar-frameless"),
+    }
+}
+
 /// 返回「背景显示方式」中选项 `choice` 的名字。
 pub fn background_fit_label(choice: winc_config::BackgroundFit) -> &'static str {
     use winc_config::BackgroundFit::{Fill, Fit, Stretch, Tile};

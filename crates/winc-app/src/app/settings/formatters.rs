@@ -491,6 +491,7 @@ impl App {
             | Setting::SmoothCaret
             | Setting::Zoom
             | Setting::BackgroundImage
+            | Setting::TitleBarStyle
             | Setting::BackgroundFit
             | Setting::TextWidth
             | Setting::SplitPreviewPosition
@@ -520,6 +521,7 @@ impl App {
                     Setting::SmoothCaret => MenuTarget::SmoothCaret,
                     Setting::Zoom => MenuTarget::Zoom,
                     Setting::BackgroundImage => MenuTarget::BackgroundImage,
+                    Setting::TitleBarStyle => MenuTarget::TitleBarStyle,
                     Setting::BackgroundFit => MenuTarget::BackgroundFit,
                     Setting::TextWidth => MenuTarget::TextWidth,
                     Setting::SplitPreviewPosition => MenuTarget::SplitPreviewPosition,

@@ -194,8 +194,8 @@ pub enum Setting {
     FontWeight,
     /// 界面缩放（`ui.zoom`）：整个窗口按同一比例放大或缩小。
     Zoom,
-    /// 用系统的标题栏和边框，而不是由应用在顶栏中绘制窗口按钮（macOS 以外的平台）。
-    SystemTitleBar,
+    /// 窗口标题栏和边框样式（macOS 以外的平台）。
+    TitleBarStyle,
     /// 保存时格式化。
     FormatOnSave,
     /// 保存时修复问题。
@@ -388,7 +388,7 @@ impl Setting {
             S::FontWeight => "ui.fontWeight",
             S::Zoom => "ui.zoom",
             S::Animations => "ui.animations",
-            S::SystemTitleBar => "ui.titleBarStyle",
+            S::TitleBarStyle => "ui.titleBarStyle",
             S::BackgroundImage => "ui.backgroundImage",
             S::BackgroundFit => "ui.backgroundFit",
             S::BackgroundOpacity => "ui.backgroundOpacity",
@@ -466,7 +466,7 @@ impl Setting {
             Setting::UiSize => t!("settings-ui-size"),
             Setting::FontWeight => t!("settings-font-weight"),
             Setting::Zoom => t!("settings-ui-zoom"),
-            Setting::SystemTitleBar => t!("settings-system-title-bar"),
+            Setting::TitleBarStyle => t!("settings-title-bar-style"),
             Setting::EditorFont => t!("settings-editor-font"),
             Setting::EditorSize => t!("settings-editor-size"),
             Setting::EditorFontWeight => t!("settings-editor-font-weight"),
@@ -609,7 +609,7 @@ impl Setting {
             return Some(Cow::Owned(t!("settings-vim-key-desc", action = action)));
         }
         let text = match self {
-            Setting::SystemTitleBar => Some(t!("settings-system-title-bar-desc")),
+            Setting::TitleBarStyle => Some(t!("settings-title-bar-style-desc")),
             Setting::Zoom => Some(t!("settings-ui-zoom-desc")),
             Setting::AutoSave => Some(t!("settings-auto-save-desc")),
             Setting::HotExit => Some(t!("settings-hot-exit-desc")),
@@ -734,8 +734,7 @@ impl Setting {
             | Setting::GitScanDepth => SettingControl::Stepper,
             Setting::Theme => SettingControl::Themes,
             Setting::LightTheme | Setting::DarkTheme => SettingControl::ThemeList,
-            Setting::SystemTitleBar
-            | Setting::HotExit
+            Setting::HotExit
             | Setting::ConfirmClose
             | Setting::QuitOnLastWindowClose
             | Setting::RestoreFolder
@@ -807,6 +806,7 @@ impl Setting {
             Setting::SkipOnSave
             | Setting::Language
             | Setting::BackgroundImage
+            | Setting::TitleBarStyle
             | Setting::BackgroundFit
             | Setting::TextWidth
             | Setting::SplitPreviewPosition

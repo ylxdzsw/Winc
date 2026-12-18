@@ -355,10 +355,12 @@ impl App {
 
         // 隐藏状态栏时留下和窗口其他三边一样的边距，卡片不贴着窗口底边。
         // Vim 模式的命令行占状态栏所在的一行：状态栏隐藏时临时显示。
+        let frameless = self.window.title_bar == winc_config::TitleBarStyle::Frameless;
+        let margin = if frameless { 0.0 } else { ISLAND_MARGIN };
         let status_height = if self.status_bar_shown() || self.vim_prompt_open() {
             STATUS_HEIGHT
         } else {
-            ISLAND_MARGIN
+            margin
         };
         let rows = match (
             self.bars.find.open && self.editor.active.is_some(),
@@ -372,7 +374,8 @@ impl App {
         // `PICKER_MAX_ROWS` 行，且不能延伸到状态栏。
         let picker_rows = if self.overlays.picker.open {
             let room =
-                (h - status_height - TOP_BAR_END - BAR_HEIGHT - 2.0 * PICKER_PAD - 16.0).max(0.0);
+                (h - status_height - margin - TOP_BAR - BAR_HEIGHT - 2.0 * PICKER_PAD - 16.0)
+                    .max(0.0);
             let most = ((room / PICKER_ROW).floor() as usize).clamp(1, PICKER_MAX_ROWS);
             self.overlays.picker.hits.len().clamp(1, most)
         } else {
@@ -388,6 +391,7 @@ impl App {
             picker_rows,
             self.gutter_width(),
             status_height,
+            frameless,
         );
         // 差异标签：查找条放在差异的标题栏下面，不遮住标题栏右端的按钮。
         let diff = self.editor.active().and_then(|d| d.diff.as_deref());
@@ -625,9 +629,10 @@ impl App {
             self.place_full_terminal(column, shown, right);
             return;
         }
-        let gap = if shown < 1.0 { 0.0 } else { ISLAND_GAP };
+        let hit = if shown < 1.0 { 0.0 } else { ISLAND_GAP };
+        let offset = (l.panel_gap - hit) / 2.0;
         if right {
-            let room = l.editor.w - terminal::EDITOR_MIN_WIDTH - ISLAND_GAP;
+            let room = l.editor.w - terminal::EDITOR_MIN_WIDTH - l.panel_gap;
             if room < terminal::MIN_WIDTH {
                 return;
             }
@@ -636,7 +641,7 @@ impl App {
                 _ => terminal::DEFAULT_WIDTH,
             };
             let w = w.clamp(terminal::MIN_WIDTH, room);
-            let shrink = ((w + ISLAND_GAP) * shown).round();
+            let shrink = ((w + l.panel_gap) * shown).round();
             for rect in [&mut l.top_bar, &mut l.tabs, &mut l.editor, &mut l.text] {
                 rect.w = (rect.w - shrink).max(0.0);
             }
@@ -648,20 +653,20 @@ impl App {
             }
             let top = l.top_bar.y;
             let h = l.editor.bottom() - top;
-            l.terminal = Rect::new(l.editor.right() + ISLAND_GAP, top, w, h);
-            l.terminal_divider = Rect::new(l.editor.right(), top, gap, h);
+            l.terminal = Rect::new(l.editor.right() + l.panel_gap, top, w, h);
+            l.terminal_divider = Rect::new(l.editor.right() + offset, top, hit, h);
         } else {
-            let room = l.editor.h - terminal::EDITOR_MIN - ISLAND_GAP;
+            let room = l.editor.h - terminal::EDITOR_MIN - l.panel_gap;
             if room < terminal::MIN_HEIGHT {
                 return;
             }
             let h = self.terminal.height.clamp(terminal::MIN_HEIGHT, room);
-            let shrink = ((h + ISLAND_GAP) * shown).round();
+            let shrink = ((h + l.panel_gap) * shown).round();
             for rect in [&mut l.editor, &mut l.gutter, &mut l.text] {
                 rect.h = (rect.h - shrink).max(0.0);
             }
-            l.terminal = Rect::new(l.editor.x, l.editor.bottom() + ISLAND_GAP, l.editor.w, h);
-            l.terminal_divider = Rect::new(l.editor.x, l.editor.bottom(), l.editor.w, gap);
+            l.terminal = Rect::new(l.editor.x, l.editor.bottom() + l.panel_gap, l.editor.w, h);
+            l.terminal_divider = Rect::new(l.editor.x, l.editor.bottom() + offset, l.editor.w, hit);
         }
         // 最大化、还原途中：编辑区按平常的大小排好不动，面板在平常的位置和整栏之间伸缩，
         // 盖在编辑区上面；途中分隔条不能拖。
@@ -687,10 +692,10 @@ impl App {
         let l = &mut self.layout;
         let slide = 1.0 - shown;
         l.terminal = if right {
-            let dx = ((column.w + ISLAND_GAP) * slide).round();
+            let dx = ((column.w + l.panel_gap) * slide).round();
             Rect::new(column.x + dx, column.y, column.w, column.h)
         } else {
-            let dy = ((column.h + ISLAND_GAP) * slide).round();
+            let dy = ((column.h + l.panel_gap) * slide).round();
             Rect::new(column.x, column.y + dy, column.w, column.h)
         };
         if shown < 1.0 {
@@ -1029,8 +1034,8 @@ fn focus_window(window: &Window) {
 /// 系统窗口及其状态：窗口句柄、是否有焦点、是否隐藏、是否由应用绘制窗口按钮、保存的位置。
 pub struct WindowState {
     pub(in crate::app) handle: Option<Arc<Window>>,
-    /// 是否由应用绘制标题栏和窗口按钮（见 `lifecycle::title_bar`）。
-    pub(crate) controls: bool,
+    /// 当前应用到窗口的标题栏样式（见 `lifecycle::title_bar`）。
+    pub(crate) title_bar: winc_config::TitleBarStyle,
     pub(crate) focused: bool,
     /// 窗口是否已关闭（隐藏）而应用仍在运行。
     ///
@@ -1068,7 +1073,7 @@ impl Default for WindowState {
     fn default() -> Self {
         Self {
             handle: None,
-            controls: false,
+            title_bar: winc_config::TitleBarStyle::Native,
             focused: true,
             hidden: false,
             frame: None,
