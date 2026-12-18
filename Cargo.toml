@@ -2,6 +2,7 @@
 resolver = "3"
 members = ["crates/*", "xtask"]
 default-members = ["crates/winc"]
+exclude = ["vendor/cpui-render", "vendor/swash"]
 
 [workspace.package]
 edition = "2024"
@@ -29,8 +30,8 @@ winc-typeset = { path = "crates/winc-typeset" }
 winc-vim = { path = "crates/winc-vim" }
 winc-watch = { path = "crates/winc-watch" }
 
-# CPUI 的渲染层：文字整形、字形光栅化和 CPU 合成。
-cpui-render = "0.1"
+# CPUI 的渲染层：文字整形、字形光栅化和 CPU 合成。Linux 字形微调见 vendor/README.md。
+cpui-render = { path = "vendor/cpui-render" }
 # CPUI 的图标集：零依赖的线性图标几何数据。
 cpui-icons = "0.1"
 
@@ -42,7 +43,7 @@ unicode-segmentation = "1"
 icu_segmenter = { version = "2", default-features = false, features = ["compiled_data"] }
 unicode-width = "0.2"
 winit = "0.30"
-swash = "0.2"
+swash = { path = "vendor/swash" }
 memmap2 = "0.9"
 memchr = "2"
 # Windows API，各 crate 共用一个版本（与 `softbuffer` 相同）。
