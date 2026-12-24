@@ -327,3 +327,14 @@ editor-json-too-deep = Couldn’t { $action ->
         [compact] minify
        *[pretty] pretty-print
     } JSON: nesting is deeper than { $depth } levels
+
+mu-input-placeholder = Message Mu…
+mu-input-keys = Enter to send · Shift+Enter for a new line
+mu-input-loading = Loading session…
+mu-input-running = Mu is working…
+mu-input-trapped = Waiting for approval
+mu-input-interrupted = Interrupted
+mu-input-failed = Request failed
+mu-input-send = Send
+mu-input-stop = Stop
+mu-input-approve = Approve once

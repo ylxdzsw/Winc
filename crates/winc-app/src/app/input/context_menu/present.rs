@@ -942,6 +942,18 @@ impl App {
             }
         };
 
+        let mut entries = entries;
+        if self.mu_available()
+            && matches!(target, MenuTarget::Editor(_) | MenuTarget::Tree(Some(_)))
+            && let Some(at) = entries.iter().position(|item| {
+                matches!(
+                    item,
+                    MenuEntry::Item(MenuCommand::CopyAsPrompt | MenuCommand::CopyReference, _)
+                )
+            })
+        {
+            entries.insert(at + 1, MenuEntry::Item(MenuCommand::AskMu, true));
+        }
         // 菜单所指的文件在远端主机上：不列出只能在本机执行的项。
         let place = match &target {
             MenuTarget::Tree(path) => path.as_deref().or(self.editor.root()),

@@ -876,7 +876,7 @@ impl App {
     }
 
     /// 开启「自动保存」时，在切换离开之前保存当前文档。
-    fn auto_save_active(&mut self) {
+    pub(in crate::app) fn auto_save_active(&mut self) {
         if let Some(id) = self.editor.active().map(|d| d.id) {
             self.auto_save(&[id]);
         }

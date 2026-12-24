@@ -17,6 +17,7 @@ impl App {
             path.to_path_buf(),
         );
         let read = self.markdown_image_reader(&path, url);
+        let blocking = is_remote(url) || winc_backend::is_remote(&path);
         let load = move || {
             if sender
                 .send(Done::Loaded(path, read().map(Arc::new)))
@@ -28,7 +29,7 @@ impl App {
         };
         // 网络图片由 `curl` 下载，最长等待 `REMOTE_TIMEOUT`；
         // 在单独的线程上等待，不占用共用的线程池。
-        if is_remote(url) {
+        if blocking {
             winc_editor::background::spawn_blocking(load);
         } else {
             winc_editor::background::spawn(load);
@@ -44,12 +45,16 @@ impl App {
     ) -> impl FnOnce() -> Result<Picture, String> + Send + 'static {
         let path = path.to_path_buf();
         let remote = is_remote(url).then(|| url.to_owned());
+        let mu = crate::app::mu::object_name(url).is_some() && self.active_mu_id().is_some();
         let embedded = self.preview.markdown.embedded.get(&path).cloned();
         move || match (&remote, embedded) {
             (_, Some(bytes)) if image::is_svg(&path) => std::str::from_utf8(&bytes)
                 .map_err(|e| e.to_string())
                 .and_then(|text| svg::load(text, None, Some(system_glyphs()))),
             (_, Some(bytes)) => image::load_bytes(&bytes),
+            (_, None) if mu => winc_backend::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| image::load_bytes(&bytes)),
             (Some(url), None) => download(url, &path).and_then(|()| load_downloaded(&path)),
             (None, None) if image::is_svg(&path) => winc_backend::fs::read_to_string(&path)
                 .map_err(|e| e.to_string())
@@ -81,7 +86,10 @@ impl App {
         let url = self.preview.markdown.urls.get(path).cloned();
         let reread = picture.is_none().then(|| {
             let url = url.as_deref().unwrap_or_default();
-            (is_remote(url), self.markdown_image_reader(path, url))
+            (
+                is_remote(url) || winc_backend::is_remote(path),
+                self.markdown_image_reader(path, url),
+            )
         });
         let (sender, proxy, path) = (
             self.preview.markdown.sender.clone(),

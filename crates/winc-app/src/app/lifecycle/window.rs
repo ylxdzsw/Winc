@@ -427,6 +427,7 @@ impl App {
 
     /// 在编辑区里放置随当前标签变化的部分：标签栏右端的按钮、分栏预览、合并的两侧、缩略图。
     pub(in crate::app) fn place_editor_parts(&mut self) {
+        self.place_mu_prompt();
         self.place_terminal_return();
         self.place_preview_button();
         self.place_browser_button();

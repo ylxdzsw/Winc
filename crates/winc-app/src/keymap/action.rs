@@ -268,6 +268,9 @@ pub enum Action {
     FocusSidebar,
     ShowFiles,
     ShowOutline,
+    NewMuSession,
+    OpenMuSession,
+    AskMu,
     IncreaseFontSize,
     DecreaseFontSize,
     ResetFontSize,
@@ -698,6 +701,9 @@ impl Action {
             FocusSidebar => t!("cmd-focus-sidebar"),
             ShowFiles => t!("cmd-show-files"),
             ShowOutline => t!("cmd-show-outline"),
+            NewMuSession => t!("mu-new"),
+            OpenMuSession => t!("mu-open"),
+            AskMu => t!("mu-ask"),
             IncreaseFontSize => t!("cmd-increase-font-size"),
             DecreaseFontSize => t!("cmd-decrease-font-size"),
             ResetFontSize => t!("cmd-reset-font-size"),
@@ -987,6 +993,9 @@ impl Action {
             | FocusSidebar
             | ShowFiles
             | ShowOutline
+            | NewMuSession
+            | OpenMuSession
+            | AskMu
             | IncreaseFontSize
             | DecreaseFontSize
             | ResetFontSize

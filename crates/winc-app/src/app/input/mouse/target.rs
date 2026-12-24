@@ -346,6 +346,7 @@ impl App {
             // 遮挡下方但没有按钮的区域，以及没有悬停效果的部件：输入条、顶栏空白、编辑区文字。
             Target::Blocked
             | Target::Prompt
+            | Target::MuPrompt
             | Target::TitleBar
             | Target::LogText
             | Target::Editor
@@ -626,6 +627,9 @@ impl App {
         if l.tree.contains(x, y) || self.in_tree_overflow(x, y) {
             return Target::Tree(self.tree_row_at(y));
         }
+        if l.mu_prompt.contains(x, y) {
+            return Target::MuPrompt;
+        }
         if let Some(action) = hit(&self.hits.placeholder, x, y) {
             return Target::Placeholder(action);
         }
@@ -789,12 +793,12 @@ impl App {
                 return Some((Scrollbar::LogBranches, grab(y, thumb.y, thumb.h)));
             }
         }
-        // 大纲的符号列表。
+        // 文件树下方的大纲或会话列表。
         if self.outline_shown() {
             let list = self.outline_list();
             if list.contains(x, y) && x >= list.right() - SCROLLBAR_HIT {
                 let content = self.outline_max_scroll() + list.h;
-                let thumb = scrollbar_thumb(list, self.panels.outline.scroll, content)?;
+                let thumb = scrollbar_thumb(list, self.outline_scroll(), content)?;
                 return Some((Scrollbar::Outline, grab(y, thumb.y, thumb.h)));
             }
         }
@@ -1137,7 +1141,7 @@ impl App {
                     | Drag::DiffSelectRead { .. }
                     | Drag::DiffColumns { .. }
             )
-            || matches!(target, Target::MarkdownText(None))
+            || matches!(target, Target::MarkdownText(None) | Target::MuPrompt)
             || (matches!(target, Target::LogText) && self.log_text_at(x, y, false).is_some());
 
         let icon = if let Hover::ResizeEdge(direction) = self.pointer.hover {
@@ -1218,6 +1222,7 @@ impl App {
                 )
         ) || self.terminal.link.is_some()
             || self.pointer.link.is_some()
+            || matches!(target, Target::MuPrompt) && hit(&self.hits.mu_buttons, x, y).is_some()
             || matches!(target, Target::Panel(Hover::Panel(PanelButton::OpenFolder)))
         {
             // 提交图中的线可点击（沿线跳转）；终端中命令块的色带和吸顶的命令行同样可点击。
@@ -1290,6 +1295,7 @@ pub(super) enum Target {
     LatexSource,
     /// 跳转条，或正在输入名称的行。
     Prompt,
+    MuPrompt,
     Search,
     Splitter,
     TreeTool(crate::layout::TreeTool),

@@ -15,6 +15,7 @@ mod document;
 mod editing;
 pub mod git;
 pub mod hex;
+pub mod mu;
 mod navigation;
 pub mod panes;
 pub mod proxy;
@@ -385,8 +386,10 @@ impl Editor {
     ///
     /// 用于输出在标签开着的时候有了新内容：标签已经关闭时不再打开。
     pub fn refresh_output(&mut self, title: &str, more: Option<&str>, text: &str) -> bool {
-        let found = (self.documents.iter_mut())
-            .find(|d| !d.terminal && d.path.is_none() && d.title.as_deref() == Some(title));
+        let found = self
+            .documents
+            .iter_mut()
+            .find(|d| d.matches_output_title(title));
         let Some(slot) = found else {
             return false;
         };
@@ -423,9 +426,9 @@ impl Editor {
         let Some(slot) = found else {
             return false;
         };
-        let title = slot.title.clone().unwrap_or_default();
-        let fresh = Document::reading(id, &title, reading);
-        replace_document(slot, fresh);
+        // 只换 Markdown 原文，保留会话标识和各窗格的视图，按版本号让排版缓存失效。
+        slot.reading = Some(reading);
+        slot.revision += 1;
         true
     }
 
@@ -499,7 +502,7 @@ impl Editor {
         let existing = self
             .documents
             .iter()
-            .position(|d| !d.terminal && d.path.is_none() && d.title.as_deref() == Some(title));
+            .position(|d| d.matches_output_title(title));
         let index = match existing {
             Some(index) => {
                 let slot = &mut self.documents[index];

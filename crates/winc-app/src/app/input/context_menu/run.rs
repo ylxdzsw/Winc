@@ -584,6 +584,7 @@ impl App {
                 MenuCommand::CopyRelativePath => self.copy_paths(&selection, true),
                 MenuCommand::CopyFileName => self.copy_file_names(&selection),
                 MenuCommand::CopyAsPrompt => self.copy_as_prompt(selection),
+                MenuCommand::AskMu => self.ask_mu_paths(&selection),
                 _ => {}
             }
             return;
@@ -611,6 +612,7 @@ impl App {
             MenuCommand::CopyRelativePath => self.copy_path(&target, true),
             MenuCommand::CopyFileName => self.copy_file_names(&[target]),
             MenuCommand::CopyAsPrompt if path.is_some() => self.copy_as_prompt(vec![target]),
+            MenuCommand::AskMu => self.ask_mu_paths(&[target]),
             MenuCommand::Rename => self.start_rename(&target),
             MenuCommand::Delete => self.ask_delete(&target),
             MenuCommand::Cut => self.cut_entries(std::slice::from_ref(&target)),
@@ -699,6 +701,7 @@ impl App {
             MenuCommand::RemoveBookmark => self.set_bookmark(false),
             MenuCommand::ListBookmarks => self.list_bookmarks(),
             MenuCommand::CopyReference => self.copy_reference(false),
+            MenuCommand::AskMu => self.ask_mu(),
             _ => {}
         }
     }

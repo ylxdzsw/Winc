@@ -1,4 +1,4 @@
-//! 文件视图底部的大纲：当前文档的函数、类型、标题等符号，按层级排成可以收起的树。
+//! 文件视图底部的大纲与 Mu 会话：共用一块可调整高度的区域，各自保留滚动位置和选中项。
 //!
 //! 大纲是文件树下面一块可以展开、收起的区域：标题行始终在底部，展开时向上拉开符号列表；拖动标题行的
 //! 上沿可以调整高度。符号由 [`winc_editor::symbols`] 逐行识别，不接入语言服务器，在后台线程提取，
@@ -45,8 +45,14 @@ pub enum OutlineTarget {
     Row(usize),
     /// 有下级的符号行首的箭头，值同上：收起或展开。
     Arrow(usize),
-    /// 标题行：展开或收起大纲。
+    /// 大纲标题：切换到大纲或收起。
     Header,
+    /// Mu 标题：切换到会话列表或收起。
+    MuHeader,
+    /// 新建 Mu 会话。
+    MuNew,
+    /// 会话列表中的一行。
+    MuRow(usize),
     /// 标题行右端的「全部展开」「全部折叠」。
     FoldAll,
 }
@@ -104,8 +110,14 @@ pub enum OutlineEmpty {
 
 /// 大纲的状态。
 pub struct OutlineState {
-    /// 大纲是否展开。
+    /// 文件树下方的区域是否展开。
     pub open: bool,
+    /// 两个标签都可用时是否选中了 Mu。
+    mu_tab: bool,
+    /// 会话列表的滚动量（逻辑像素）。
+    pub(crate) mu_scroll: f32,
+    /// 键盘选中的会话；按标识而非行号记住，刷新后排序可能变化。
+    mu_selected: Option<String>,
     /// 展开时符号列表的高度（逻辑像素），拖动标题行的上沿时改变。
     pub height: f32,
     /// 展开、收起的过渡：起点的列表高度与时钟；不在过渡中时为 `None`。
@@ -152,6 +164,9 @@ impl Default for OutlineState {
     fn default() -> Self {
         OutlineState {
             open: false,
+            mu_tab: false,
+            mu_scroll: 0.0,
+            mu_selected: None,
             height: OUTLINE_HEIGHT,
             motion: None,
             fold: None,
@@ -252,7 +267,20 @@ pub(crate) fn has_children(items: &[Symbol], i: usize) -> bool {
 }
 
 impl App {
-    /// 符号列表是否正在显示：侧栏可见、在文件视图，且大纲展开着（含展开、收起的途中）。
+    /// 当前标签。关闭大纲设置不影响 Mu；Mu 不可用时退回原来的大纲。
+    pub(crate) fn mu_list_selected(&self) -> bool {
+        (self.panels.outline.mu_tab || self.config.outline == Some(false)) && self.mu_available()
+    }
+
+    /// 是否应刷新会话列表。用侧栏和折叠的目标状态，恢复现场时不必等第一帧排版。
+    pub(crate) fn mu_browser_visible(&self) -> bool {
+        self.panels.sidebar.visible
+            && self.panels.sidebar.view == SidebarView::Files
+            && self.panels.outline.open
+            && self.mu_list_selected()
+    }
+
+    /// 文件树下方的列表是否正在显示（含展开、收起的途中）。
     pub(crate) fn outline_shown(&self) -> bool {
         self.layout.sidebar.right() > 0.0 && self.layout.outline.h > OUTLINE_HEADER
     }
@@ -262,9 +290,9 @@ impl App {
     /// 展开时列表高度取 [`OutlineState::height`]，并为文件树至少留下 `OUTLINE_MIN`；过渡途中按
     /// 时钟从起点的高度变到终点。
     pub(in crate::app) fn place_outline(&mut self) {
+        let off = self.config.outline == Some(false) && !self.mu_available();
         let l = &mut self.layout;
         l.outline = Rect::default();
-        let off = self.config.outline == Some(false);
         if off || self.panels.sidebar.view != SidebarView::Files || l.tree.h <= 0.0 {
             return;
         }
@@ -326,16 +354,30 @@ impl App {
             self.flash(t!("workspace-outline-off"));
             return;
         }
-        self.set_sidebar_view(SidebarView::Files);
-        if !self.panels.sidebar.visible {
-            self.set_sidebar(true);
+        self.select_outline_tab(false);
+        self.panels.outline.selected = None;
+        self.sync_outline(Instant::now());
+    }
+
+    /// 切到文件视图并展开 Mu 会话列表，刷新交由后台处理。
+    pub(crate) fn show_mu_sessions(&mut self) {
+        if !self.mu_available() {
+            return;
         }
+        self.select_outline_tab(true);
+        self.refresh_mu_sessions();
+    }
+
+    fn select_outline_tab(&mut self, mu: bool) {
+        self.show_files();
+        if self.mu_list_selected() != mu {
+            self.settle_glide_of(ScrollTarget::Outline);
+        }
+        self.panels.outline.mu_tab = mu;
         if !self.panels.outline.open {
             self.toggle_outline_section();
         }
         self.focus = Focus::Outline;
-        self.panels.outline.selected = None;
-        self.sync_outline(Instant::now());
         self.request_redraw();
     }
 
@@ -344,7 +386,7 @@ impl App {
     /// 文档切换后立即提取；同一文档的版本号变化后，等 [`OUTLINE_DELAY`] 内不再变化时提取。大纲
     /// 不显示时不提取，再次显示时按当时的文档更新。
     pub(crate) fn sync_outline(&mut self, now: Instant) -> Option<Instant> {
-        if !self.outline_shown() {
+        if !self.outline_shown() || self.mu_list_selected() {
             return None;
         }
         // 尚未读取完的文档内容为空，读完后版本号不变：等读完再提取，否则读完后不再更新。
@@ -691,16 +733,30 @@ impl App {
         selected.or_else(|| self.outline_current(rows))
     }
 
-    /// 符号列表的区域：标题行以下；大纲收起时高度为 0。
+    /// 当前列表的区域：标题行以下；收起时高度为 0。
     pub(crate) fn outline_list(&self) -> Rect {
         let o = self.layout.outline;
         let header = OUTLINE_HEADER.min(o.h);
         Rect::new(o.x, o.y + header, o.w, o.h - header)
     }
 
+    /// 共享同一滚动条和滚动动画，两个标签的滚动位置分别保存。
+    pub(crate) fn outline_scroll(&self) -> f32 {
+        if self.mu_list_selected() {
+            self.panels.outline.mu_scroll
+        } else {
+            self.panels.outline.scroll
+        }
+    }
+
     /// 列表的最大滚动量（逻辑像素）：内容比列表高时多留一行空白。
     pub(crate) fn outline_max_scroll(&self) -> f32 {
-        let content = (self.outline_rows().len() as f32 + 1.0) * TREE_ROW;
+        let rows = if self.mu_list_selected() {
+            self.mu_sessions().len()
+        } else {
+            self.outline_rows().len()
+        };
+        let content = (rows as f32 + 1.0) * TREE_ROW;
         (content - self.outline_list().h).max(0.0)
     }
 
@@ -722,17 +778,14 @@ impl App {
     /// 滚动列表使第 `row` 行完整可见；已经可见时不滚动。
     fn scroll_outline_to(&mut self, row: usize) {
         let list = self.outline_list();
-        let max = self.outline_max_scroll();
         let top = row as f32 * TREE_ROW;
-        let before = self.panels.outline.scroll;
-        let o = &mut self.panels.outline;
-        if top < o.scroll {
-            o.scroll = top;
-        } else if top + TREE_ROW > o.scroll + list.h {
-            o.scroll = top + TREE_ROW - list.h;
-        }
-        o.scroll = o.scroll.clamp(0.0, max);
-        self.glide_pane(ScrollTarget::Outline, before);
+        let scroll = self.outline_scroll();
+        let to = if top < scroll {
+            top
+        } else {
+            scroll.max(top + TREE_ROW - list.h)
+        };
+        self.glide_pane_to(ScrollTarget::Outline, to);
     }
 
     /// 收起或展开第 `i` 个符号。
@@ -821,14 +874,73 @@ impl App {
                 self.panels.outline.selected = Some(i);
                 self.toggle_outline(i);
             }
+            OutlineTarget::Header if self.mu_list_selected() => self.show_outline(),
             OutlineTarget::Header => self.toggle_outline_section(),
             OutlineTarget::FoldAll => self.fold_all_outline(),
+            OutlineTarget::MuHeader if self.mu_browser_visible() => self.toggle_outline_section(),
+            OutlineTarget::MuHeader => self.show_mu_sessions(),
+            OutlineTarget::MuNew => self.new_mu(),
+            OutlineTarget::MuRow(i) => {
+                if let Some(session) = self.mu_sessions().get(i) {
+                    let id = session.id.clone();
+                    self.panels.outline.mu_selected = None;
+                    self.open_mu(&id);
+                }
+            }
         }
+    }
+
+    /// 会话列表有焦点时优先显示键盘选中项，失焦后跟随编辑区当前的会话。
+    pub(crate) fn mu_list_highlight(&self) -> Option<usize> {
+        let rows = self.mu_sessions();
+        let position = |id: &str| rows.iter().position(|row| row.id == id);
+        let active = || self.active_mu_id().and_then(position);
+        if self.focus != Focus::Outline || rows.is_empty() {
+            return active();
+        }
+        self.panels
+            .outline
+            .mu_selected
+            .as_deref()
+            .and_then(position)
+            .or_else(active)
+            .or(Some(0))
+    }
+
+    fn mu_list_key(&mut self, key: &Key) {
+        if matches!(key, Key::Named(NamedKey::Escape)) {
+            self.focus = Focus::Editor;
+            self.panels.outline.mu_selected = None;
+            self.request_redraw();
+            return;
+        }
+        let Some(at) = self.mu_list_highlight() else {
+            return;
+        };
+        let last = self.mu_sessions().len() - 1;
+        let page = (self.outline_list().h / TREE_ROW).floor().max(1.0) as usize;
+        let target = match key {
+            Key::Named(NamedKey::ArrowUp) => at.saturating_sub(1),
+            Key::Named(NamedKey::ArrowDown) => (at + 1).min(last),
+            Key::Named(NamedKey::PageUp) => at.saturating_sub(page),
+            Key::Named(NamedKey::PageDown) => (at + page).min(last),
+            Key::Named(NamedKey::Home) => 0,
+            Key::Named(NamedKey::End) => last,
+            Key::Named(NamedKey::Enter) => return self.press_outline(OutlineTarget::MuRow(at)),
+            _ => return,
+        };
+        self.panels.outline.mu_selected = Some(self.mu_sessions()[target].id.clone());
+        self.scroll_outline_to(target);
+        self.request_redraw();
     }
 
     /// 焦点在大纲上时按下 `key`：上下键在行之间移动，左键收起或移到上级，右键展开或移到第一个
     /// 下级，回车跳转，`Esc` 把焦点还给编辑区。
     pub(in crate::app) fn outline_key(&mut self, key: &Key) {
+        if self.mu_list_selected() {
+            self.mu_list_key(key);
+            return;
+        }
         let rows = self.outline_rows();
         let Some(at) = self.outline_highlight(&rows) else {
             if matches!(key, Key::Named(NamedKey::Escape)) {

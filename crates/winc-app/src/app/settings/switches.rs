@@ -209,9 +209,13 @@ impl App {
         ) {
             self.relayout();
         }
-        // 关掉大纲时焦点在大纲上的，交给文件树。
-        if setting == Setting::Outline && !on && self.focus == Focus::Outline {
-            self.focus = Focus::Tree;
+        // 关闭大纲可能直接露出会话列表；底部区域消失时才将焦点交给文件树。
+        if setting == Setting::Outline && !on {
+            if self.mu_browser_visible() {
+                self.refresh_mu_sessions();
+            } else if self.focus == Focus::Outline {
+                self.focus = Focus::Tree;
+            }
         }
         if setting == Setting::DiffInline {
             self.apply_diff_layout();

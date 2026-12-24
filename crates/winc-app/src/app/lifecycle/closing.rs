@@ -106,7 +106,8 @@ impl App {
         if self.closing.confirming.is_some() {
             return true;
         }
-        if self.config.confirm_close != Some(true) || self.window.hidden {
+        // 正在运行的 Mu 会话有专门的关闭确认，不重复询问。
+        if self.config.confirm_close != Some(true) || self.window.hidden || self.any_mu_running() {
             return false;
         }
         let quits =
@@ -192,10 +193,53 @@ impl App {
         }
     }
 
-    /// 处理关闭请求 `request`：没有修改的标签直接关闭，有未保存修改的先询问。
+    /// 单独关标签时会话仍可继续，只在最后一个视图关闭时询问；离开工作区时也要算上后台会话。
+    pub(in crate::app) fn mu_close_detail(&self, request: &CloseRequest) -> Option<&'static str> {
+        match request {
+            CloseRequest::Tabs(ids) => ids
+                .iter()
+                .any(|&id| self.mu_running(id) && !self.editor.panes.elsewhere(id))
+                .then(|| t!("mu-close-tabs-detail")),
+            _ => self
+                .any_mu_running()
+                .then(|| t!("mu-close-workspace-detail")),
+        }
+    }
+
+    /// 终端没有需要确认的程序时单独确认 Mu。两者同时运行时，终端确认框已合并提示。
+    pub(in crate::app) fn request_close(&mut self, request: CloseRequest) {
+        let Some(detail) = self.mu_close_detail(&request) else {
+            return self.close_after_confirmation(request);
+        };
+        if self.closing_pending() {
+            return;
+        }
+        let (message, button) = match request {
+            CloseRequest::Tabs(_) => (t!("mu-close-tabs"), t!("mu-close-keep-running")),
+            CloseRequest::Quit => (t!("mu-close-quit"), t!("cmd-quit")),
+            CloseRequest::CloseWindow => (t!("mu-close-window"), t!("cmd-close-window")),
+            CloseRequest::Switch(_) => (
+                t!("mu-close-switch"),
+                t!("terminal-switch-folder-confirm-button"),
+            ),
+            CloseRequest::CloseFolder => (t!("mu-close-folder"), t!("cmd-close-folder")),
+        };
+        let action = match request {
+            CloseRequest::Tabs(_) => AlertButton::new(button),
+            _ => AlertButton::destructive(button),
+        };
+        let buttons = vec![action, AlertButton::cancel(t!("common-cancel"))];
+        self.show_window();
+        let done = |i, _| Some(UserEvent::MuClose(i == 0));
+        if self.show_alert(message, detail, buttons, None, done) {
+            self.closing.confirming = Some(request);
+        }
+    }
+
+    /// 处理确认后的关闭请求 `request`：没有修改的标签直接关闭，有未保存修改的先询问。
     ///
     /// 退出、关闭目录窗口或切换目录时先备份未保存的内容，已备份的文档不再询问。
-    pub(in crate::app) fn request_close(&mut self, request: CloseRequest) {
+    pub(super) fn close_after_confirmation(&mut self, request: CloseRequest) {
         // 正在为关闭而保存或格式化时，等待其完成，不重复处理。
         if self.format.then_close.is_some() {
             return;
@@ -436,6 +480,7 @@ impl App {
         self.unsplit_editor();
         let ids: Vec<DocumentId> = self.editor.documents.iter().map(|d| d.id).collect();
         self.remove_tabs(&ids);
+        self.end_mu_workspace();
     }
 
     /// 直接关闭文档 `ids`，各窗格里的标签都去掉，不询问；用于文件删掉了、另存为覆盖了它。
@@ -483,6 +528,10 @@ impl App {
         let Some(index) = self.editor.index_of(id) else {
             return;
         };
+        // Vim 的强制关闭只跳过保存询问，仍需确认后台会话。
+        if self.editor.documents[index].mu.is_some() {
+            return self.close_tab(index);
+        }
         self.remember_text_places(&[id]);
         self.cancel_format(id);
         if self.vim.is_some() {
@@ -516,6 +565,9 @@ impl App {
         if let Some(doc) = closed {
             if doc.terminal {
                 self.close_editor_terminal_session(doc.id);
+            }
+            if doc.mu.is_some() {
+                self.mu_closed(doc.id);
             }
             self.forget_git_document(doc.id, doc.path.as_deref());
             self.preview.markdown.forget(doc.id);
@@ -592,8 +644,7 @@ pub struct Closing {
     pub(crate) prompt: Option<SavePrompt>,
     /// 已选择「保存」、正在等待另存为面板：保存完成后继续处理余下的步骤。
     pub(crate) continuation: Option<SavePrompt>,
-    /// 正在确认关闭（关闭前确认，或结束终端中运行的程序）时，确认后要执行的关闭（退出或
-    /// 关闭窗口）。
+    /// 正在确认关闭（关闭前确认、运行中的终端程序或 Mu 会话）时，确认后要执行的请求。
     ///
     /// 为 `Some` 期间，退出流程尚未得出结果（见 [`crate::winc`]）。
     pub(crate) confirming: Option<CloseRequest>,

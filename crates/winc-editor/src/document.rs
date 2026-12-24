@@ -540,6 +540,8 @@ pub struct Document {
     empty_origin: bool,
     /// 阅读标签的内容：编辑区显示排版后的 Markdown，没有可切换的源代码，文本为空。
     pub reading: Option<Reading>,
+    /// Mu 阅读标签的会话 ID；空串表示还没有 ID 的新会话，其他文档为 `None`。
+    pub mu: Option<String>,
     /// 文本每变化一次加 1，搜索结果等缓存据此判断是否失效。
     pub revision: u64,
     /// 滚动位置的首行（行，从 0 起，可以是小数，用于平滑滚动）。
@@ -670,6 +672,7 @@ impl Document {
             untitled_name: None,
             empty_origin: text.rope().is_some_and(|rope| rope.len_chars() == 0),
             reading: None,
+            mu: None,
             revision: 0,
             scroll_line: 0.0,
             scroll_x: 0.0,
@@ -772,6 +775,21 @@ impl Document {
         document.readonly = true;
         document.reading = Some(reading);
         document
+    }
+
+    /// 创建 Mu 会话的只读 Markdown 标签，内容由界面按文档标识更新。
+    pub fn mu(id: DocumentId, title: &str, session: String) -> Self {
+        let mut document = Self::reading(id, title, Reading::Ready(Arc::default()));
+        document.mu = Some(session);
+        document
+    }
+
+    /// 终端和 Mu 会话即使同名也不复用为工具输出、差异或普通阅读标签。
+    pub(crate) fn matches_output_title(&self, title: &str) -> bool {
+        !self.terminal
+            && self.mu.is_none()
+            && self.path.is_none()
+            && self.title.as_deref() == Some(title)
     }
 
     /// 创建只读、不对应文件的文档，与 `text` 共用同一份文本（克隆只增加引用计数）。

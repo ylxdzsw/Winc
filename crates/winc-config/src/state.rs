@@ -255,13 +255,15 @@ pub struct TerminalSession {
     pub groups: Vec<TerminalGroup>,
 }
 
-/// 现场里的一个标签：已保存的文件，或未保存文档的备份。
+/// 现场里的一个标签：已保存的文件、未保存文档的备份或 Mu 会话。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Tab {
     /// 已保存到磁盘的文件。
     File(PathBuf),
     /// 未保存过的新文件：内容保存在备份中，值为备份文件名。
     Untitled(String),
+    /// Mu 会话：只记会话 ID，不保存对话内容。
+    Mu(String),
 }
 
 impl State {
@@ -339,12 +341,16 @@ impl State {
         }
 
         let earlier = std::cell::RefCell::new(Vec::new());
-        // 已保存的文件写成路径字符串，未保存过的新文件写成 `{"untitled": 备份文件名}`。
+        // 文件写成路径字符串，备份和 Mu 会话分别写成带 `untitled` 或 `mu` 的对象。
         let tab = |value: &Json| -> Option<Tab> {
             if let Some(path) = value.as_str() {
                 return (!path.is_empty()).then(|| Tab::File(PathBuf::from(path)));
             }
-            let name = value.as_object()?.get("untitled")?.as_str()?;
+            let object = value.as_object()?;
+            if let Some(id) = object.get("mu").and_then(Json::as_str) {
+                return (!id.is_empty()).then(|| Tab::Mu(id.to_owned()));
+            }
+            let name = object.get("untitled")?.as_str()?;
             (!name.is_empty()).then(|| Tab::Untitled(name.to_owned()))
         };
         let session = |value: &Json| -> Option<Session> {

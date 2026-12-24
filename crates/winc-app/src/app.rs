@@ -12,6 +12,7 @@ pub(crate) mod git;
 pub(crate) mod hits;
 mod input;
 mod lifecycle;
+pub(crate) mod mu;
 pub(crate) mod preview;
 mod release_notes;
 pub(crate) mod remote;
@@ -283,6 +284,8 @@ pub enum UserEvent {
     Rediffed,
     /// 后台已提取完大纲的符号。
     Outline,
+    /// 当前工作区的 Mu 探测、会话列表或对话有了新内容。
+    Mu,
     /// 后台的提交、回滚已完成，或已取得上一次提交的信息。
     GitCommit,
     /// 确认框中已确认的回滚：要回滚的文件和回滚的目标。
@@ -356,6 +359,8 @@ pub enum UserEvent {
     TerminalShells(Vec<terminal::shells::ShellChoice>),
     /// 退出或关闭窗口前的确认结果（终端中有程序在运行）：用户确认时为真，取消时为假。
     TerminalQuit(bool),
+    /// Mu 会话运行时的关闭确认结果。
+    MuClose(bool),
     /// 关闭前确认（`confirm_close`）的结果：用户确认时为真，取消时为假。
     CloseConfirmed(bool),
     /// 确认框中确认把文字粘贴到指定的终端标签（多行文字，且程序未开启括号粘贴）。
@@ -490,6 +495,8 @@ pub enum Focus {
     SettingsSearch,
     /// 侧栏提交视图的提交信息输入框。
     CommitMessage,
+    /// Mu 会话标签底部的多行输入框。
+    MuPrompt,
     /// 侧栏提交视图的改动列表。
     CommitList,
     /// 文件视图底部大纲的符号列表。
@@ -1113,6 +1120,8 @@ pub struct App {
     pub(crate) motion: animation::Motions,
     /// 更新日志的状态：待显示的更新提示、所在的标签和要显示的版本范围。
     pub(crate) release_notes: release_notes::ReleaseNotes,
+    /// 会话和进程属于窗口中的工作区，不属于某个窗格。
+    pub(crate) mu: mu::State,
     /// 窗口背景图的状态。
     pub(crate) wallpaper: lifecycle::wallpaper::WallpaperState,
     /// 状态栏键路径的缓存与扫描记录。

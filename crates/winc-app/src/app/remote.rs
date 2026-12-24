@@ -515,6 +515,7 @@ impl App {
                 self.remote.lost = false;
                 if self.editor.root() == Some(folder.as_path()) {
                     // 重新连接到已打开的目录：按窗口重新获得焦点处理，重读文件树和文档。
+                    self.detect_mu();
                     self.check_disk();
                 } else {
                     self.open_folder(&folder);

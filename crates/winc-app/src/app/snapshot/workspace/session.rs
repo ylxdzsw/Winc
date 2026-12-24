@@ -160,7 +160,7 @@ fn session_is_saved_on_exit_and_restored_next_time() {
         .iter()
         .map(|tab| match tab {
             Tab::File(p) => p.file_name().unwrap().to_string_lossy().into_owned(),
-            Tab::Untitled(name) => name.clone(),
+            Tab::Untitled(name) | Tab::Mu(name) => name.clone(),
         })
         .collect();
     assert_eq!(names, ["main.rs", "Cargo.toml", "config.rs"]);

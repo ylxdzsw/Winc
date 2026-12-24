@@ -133,6 +133,7 @@ pub enum MenuCommand {
     CopyFileName,
     /// 将文件树中选中的文件复制为 Markdown 提示词。
     CopyAsPrompt,
+    AskMu,
     /// 编辑区：复制 `路径:行`。
     CopyReference,
     Rename,
@@ -632,6 +633,7 @@ impl MenuCommand {
             MenuCommand::CopyRelativePath => t!("cmd-copy-relative-path"),
             MenuCommand::CopyFileName => t!("cmd-copy-file-name"),
             MenuCommand::CopyAsPrompt => t!("menu-copy-as-prompt"),
+            MenuCommand::AskMu => t!("mu-ask"),
             MenuCommand::CopyReference => t!("cmd-copy-reference"),
             MenuCommand::Rename => t!("cmd-rename-file"),
             MenuCommand::Delete => t!("cmd-delete-file"),
@@ -957,6 +959,7 @@ impl MenuCommand {
             MenuCommand::CopyPath => Action::CopyPath,
             MenuCommand::CopyRelativePath => Action::CopyRelativePath,
             MenuCommand::CopyAsPrompt => Action::CopyAsPrompt,
+            MenuCommand::AskMu => Action::AskMu,
             MenuCommand::CopyReference => Action::CopyReference,
             MenuCommand::Rename => Action::RenameFile,
             MenuCommand::Delete => Action::DeleteFile,

@@ -107,6 +107,16 @@ For source builds, `cargo build --locked --release -p winc` builds the desktop c
 
 Remote interactive terminals are not available over Connector. A lost session uses Winc's normal reconnect behavior; in-flight work is not replayed. If a save was interrupted, check the file before retrying: the write may have finished before its acknowledgment arrived.
 
+## Mu sessions (this fork)
+
+Open the folder that contains `.mu/` as the **primary folder**. Winc shows **Mu** next to **Outline** in the file explorer when a `mu` executable with `-o jsonl` support is on that machine’s `PATH`. For Connector and WSL projects, install and configure Mu there. A parent folder’s `.mu/`, a Git repository alone, or an additional workspace folder does not enable Mu. After setup, refresh the file tree.
+
+Select a recent conversation or click **+**. Sessions open in editor tabs that you can move or split. Closing a running tab asks whether to keep working in the background; reopen it from the list to follow progress. Closing the workspace stops running turns after confirmation. Winc remembers open session IDs, not copies of journals, and never resumes work automatically.
+
+- **Ask Mu** in the editor or file tree prepares a draft with the selection, file references or media. Review it before sending. **Enter** sends; **Shift+Enter** inserts a newline.
+- Paste a screenshot, or put `/attach path/to/image.png` on a line before the prompt. Paths are on the project host. Expand a command to inspect its arguments and output. **Approve once** resumes the blocked command using Mu’s existing trap policy.
+- Use `/new`, `/retry`, `/approve`, `/compact [focus]`, `/model <selector>` and `/trap <level>` in the composer. `default` clears a model or trap override. Winc runs Mu with `--automated`, leaving your shell’s selected session unchanged.
+
 ## Command Line
 
 ```bash

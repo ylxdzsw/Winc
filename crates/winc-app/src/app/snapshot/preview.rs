@@ -13,6 +13,8 @@ mod images;
 mod latex;
 mod live;
 mod markdown;
+#[cfg(unix)]
+mod mu_session;
 mod navigation;
 mod options;
 mod pdf;

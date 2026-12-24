@@ -26,6 +26,8 @@ pub(crate) enum ScrollTarget {
     Tabs,
     /// 提交视图的提交信息框。
     CommitMessage,
+    /// Mu 会话的多行输入框。
+    MuPrompt(DocumentId),
     /// 提交视图的更改列表。
     Commit,
     /// 提交视图中提交历史一组的各行。
@@ -164,6 +166,10 @@ impl App {
             ScrollTarget::TerminalStrip
         } else if self.terminal_contains(x, y) {
             ScrollTarget::Terminal
+        } else if l.mu_prompt.contains(x, y)
+            && let Some(doc) = self.mu_prompt_doc()
+        {
+            ScrollTarget::MuPrompt(doc)
         } else if self.preview.markdown.area.contains(x, y) {
             ScrollTarget::Markdown
         } else if self.preview.pdf.strip.contains(x, y) {
@@ -240,6 +246,12 @@ impl App {
                 let view = &mut self.git.commit.message.view;
                 view.scroll = (view.scroll - dy).max(0.0);
             }
+            ScrollTarget::MuPrompt(doc) => {
+                if self.mu_draft(doc).is_some() {
+                    let view = &mut self.mu_draft_mut(doc).view;
+                    view.scroll = (view.scroll - dy).max(0.0);
+                }
+            }
             ScrollTarget::Tree => {
                 self.scroll_pane_by(target, sy);
                 // 斜向滚动只取主方向，竖直滚动时不同时产生左右位移。
@@ -313,7 +325,7 @@ impl App {
             ScrollTarget::Tabs => Some(self.tabs.scroll),
             ScrollTarget::Commit => Some(self.git.commit.scroll),
             ScrollTarget::CommitHistory => Some(self.git.commit.history.scroll),
-            ScrollTarget::Outline => Some(self.panels.outline.scroll),
+            ScrollTarget::Outline => Some(self.outline_scroll()),
             ScrollTarget::Results => Some(self.panels.global.scroll),
             ScrollTarget::Tree => Some(self.panels.tree.scroll),
             ScrollTarget::LogDetails => {
@@ -379,6 +391,9 @@ impl App {
             ScrollTarget::Tabs => self.tabs.scroll = scroll,
             ScrollTarget::Commit => self.git.commit.scroll = scroll,
             ScrollTarget::CommitHistory => self.git.commit.history.scroll = scroll,
+            ScrollTarget::Outline if self.mu_list_selected() => {
+                self.panels.outline.mu_scroll = scroll
+            }
             ScrollTarget::Outline => self.panels.outline.scroll = scroll,
             ScrollTarget::Results => self.panels.global.scroll = scroll,
             ScrollTarget::Tree => self.panels.tree.scroll = scroll,

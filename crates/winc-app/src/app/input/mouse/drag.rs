@@ -21,6 +21,11 @@ impl App {
 
     /// 处理鼠标移动到窗口坐标 (`x`, `y`)（逻辑像素）：更新悬停、指针样式和进行中的拖动。
     pub(in crate::app) fn on_mouse_move(&mut self, x: f32, y: f32) {
+        let (old_x, old_y) = self.mouse();
+        let buttons = &self.hits.mu_buttons;
+        if hit(buttons, old_x, old_y) != hit(buttons, x, y) {
+            self.request_redraw();
+        }
         self.pointer.mouse = (x, y);
         self.update_scrollbar_hover(x, y);
         self.track_pdf_tools(x, y);
@@ -365,8 +370,8 @@ impl App {
                 let list = self.outline_list();
                 let max = self.outline_max_scroll();
                 if let Some(thumb) = scrollbar_thumb(list, 0.0, max + list.h) {
-                    self.panels.outline.scroll =
-                        scroll_for_thumb(list.y, list.h, thumb.h, y, grab, max);
+                    let scroll = scroll_for_thumb(list.y, list.h, thumb.h, y, grab, max);
+                    self.set_pane_raw(ScrollTarget::Outline, scroll);
                 }
                 self.request_redraw();
             }

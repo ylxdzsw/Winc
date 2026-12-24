@@ -291,3 +291,14 @@ editor-json-too-deep = 无法{ $action ->
         [compact] 压缩
        *[pretty] 美化
     } JSON：嵌套超过 { $depth } 层
+
+mu-input-placeholder = 给 Mu 发消息…
+mu-input-keys = Enter 发送 · Shift+Enter 换行
+mu-input-loading = 正在加载会话…
+mu-input-running = Mu 正在处理…
+mu-input-trapped = 等待批准
+mu-input-interrupted = 已中断
+mu-input-failed = 请求失败
+mu-input-send = 发送
+mu-input-stop = 停止
+mu-input-approve = 仅批准这一次

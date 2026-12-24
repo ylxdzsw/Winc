@@ -699,6 +699,18 @@ impl App {
         if self.window.handle.is_some() {
             // macOS 上关闭最后一个窗口时窗口只是隐藏，终端继续运行：先显示窗口，确认框才可见。
             self.show_window();
+            // 同一次关闭也涉及 Mu 时合并询问，避免用户需要确认两次。
+            let combined;
+            let (detail, button) = if let Some(mu) = self.mu_close_detail(&request) {
+                combined = format!("{detail}\n\n{mu}");
+                let action = match request {
+                    CloseRequest::Tabs(_) => t!("mu-close-keep-running"),
+                    _ => button,
+                };
+                (combined.as_str(), action)
+            } else {
+                (detail, button)
+            };
             let shown = self.show_confirm(&message, detail, button, move |ok| {
                 Some(UserEvent::TerminalQuit(ok))
             });

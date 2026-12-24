@@ -1,10 +1,9 @@
-//! 文件视图底部的大纲：标题行（上沿一条分隔线、箭头、「大纲」、「全部展开」「全部折叠」）和展开时
-//! 当前文档的符号树。
+//! 文件视图底部的标题行和展开时的符号树或 Mu 会话列表。
 //!
 //! 标题行与提交视图的储藏一组相同：小一号的次要色字，箭头随展开的比例旋转。行的样式与文件树
 //! 相同：每深一层缩进 `TREE_INDENT` 并画一条参考线，有下级的符号行首是箭头，后面是表示种类的
 //! 线条图标和符号名；下级展开、收起的动画也与文件树相同。光标所在（或键盘选中）的符号铺选中的
-//! 底色。可点击的位置在绘制时记入 `OutlineState::hits`。
+//! 底色。可点击的位置在绘制时记入 `app.hits.outline`。
 
 use std::borrow::Cow;
 use std::f32::consts::FRAC_PI_2;
@@ -35,8 +34,11 @@ pub(in crate::view) fn draw_outline(app: &mut App, frame: &mut Frame<'_>) {
     if section.h <= 0.0 {
         return;
     }
-    app.sync_outline(std::time::Instant::now());
-    app.reveal_outline_current();
+    let mu = app.mu_list_selected();
+    if !mu {
+        app.sync_outline(std::time::Instant::now());
+        app.reveal_outline_current();
+    }
     let p = &*app.palette;
     let clip = app.layout.sidebar.intersect(section);
     // 文件树滚到底时最后几行延伸到大纲下方：先铺侧栏底色遮住它们，再画分隔线。
@@ -56,18 +58,25 @@ pub(in crate::view) fn draw_outline(app: &mut App, frame: &mut Frame<'_>) {
         (header.w - 16.0).max(0.0),
         (header.h - OUTLINE_TOP - OUTLINE_GAP).max(0.0),
     );
-    let fold = (app.panels.outline.open && !app.panels.outline.items.is_empty()).then(|| {
-        let y = band.y + (band.h - BUTTON_SMALL) / 2.0;
-        Rect::new(band.right() - BUTTON_SMALL, y, BUTTON_SMALL, BUTTON_SMALL)
-    });
+    let fold =
+        (!mu && app.panels.outline.open && !app.panels.outline.items.is_empty()).then(|| {
+            let y = band.y + (band.h - BUTTON_SMALL) / 2.0;
+            Rect::new(band.right() - BUTTON_SMALL, y, BUTTON_SMALL, BUTTON_SMALL)
+        });
     if let Some(button) = fold {
         draw_fold_all(app, frame, button, clip);
         hits.push((button, OutlineTarget::FoldAll));
     }
-    let hovered = app.pointer.hover == Hover::Outline(OutlineTarget::Header);
-    if hovered {
-        let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
-        frame.rect_clipped(shade, RADIUS_ROW, p.hover, clip);
+    if app.mu_available() {
+        draw_tabs(app, frame, band, clip, &mut hits);
+    } else {
+        if app.pointer.hover == Hover::Outline(OutlineTarget::Header) {
+            let shade = Rect::new(band.x, band.y + 1.0, band.w, band.h - 2.0);
+            frame.rect_clipped(shade, RADIUS_ROW, p.hover, clip);
+        }
+        let title = t!("workspace-outline-title");
+        ui_text_small(frame, app, band.x + TITLE, band, title, p.text_muted, clip);
+        hits.push((band, OutlineTarget::Header));
     }
     let cy = band.y + band.h / 2.0;
     // 箭头随展开的进度从朝右转到朝下。
@@ -82,22 +91,14 @@ pub(in crate::view) fn draw_outline(app: &mut App, frame: &mut Frame<'_>) {
     });
     let turned = share * FRAC_PI_2;
     icons::chevron_turned(frame, (band.x + ARROW, cy), 6.0, turned, p.text_dim, clip);
-    let title = t!("workspace-outline-title");
-    let size = app.fonts.ui_small;
-    label(
-        frame,
-        app,
-        size,
-        (band.x + TITLE, band),
-        title,
-        p.text_muted,
-        clip,
-    );
-    hits.push((band, OutlineTarget::Header));
-
     let list = app.outline_list();
     if list.h > 0.0 {
-        if let Some(empty) = app.panels.outline.empty {
+        if mu {
+            let scroll = app.outline_scroll().min(app.outline_max_scroll());
+            let content = (app.mu_sessions().len() + 1) as f32 * TREE_ROW;
+            draw_sessions(app, frame, list, scroll, &mut hits);
+            draw_scrollbar(app, frame, ScrollArea::Outline, 0, list, scroll, content);
+        } else if let Some(empty) = app.panels.outline.empty {
             let title = match empty {
                 OutlineEmpty::NoFile => t!("workspace-outline-no-file"),
                 OutlineEmpty::NotText => t!("workspace-outline-unsupported"),
@@ -114,6 +115,131 @@ pub(in crate::view) fn draw_outline(app: &mut App, frame: &mut Frame<'_>) {
         }
     }
     app.hits.outline = hits;
+}
+
+/// 标签只占标题所需的宽度；共用的箭头和余下空白控制当前标签的展开与收起。
+fn draw_tabs(
+    app: &App,
+    frame: &mut Frame<'_>,
+    band: Rect,
+    clip: Rect,
+    hits: &mut Vec<(Rect, OutlineTarget)>,
+) {
+    use OutlineTarget::{Header, MuHeader, MuNew};
+    let p = &*app.palette;
+    let active = if app.mu_list_selected() {
+        MuHeader
+    } else {
+        Header
+    };
+    let both = app.config.outline != Some(false);
+    let mut x = band.x + TITLE;
+    let cy = band.y + band.h / 2.0;
+    let sessions = app.mu_sessions();
+    let attention = sessions.iter().any(|s| s.attention);
+    let running = sessions.iter().any(|s| s.running);
+    for (target, title) in [(Header, t!("workspace-outline-title")), (MuHeader, "Mu")] {
+        if !both && target == Header {
+            continue;
+        }
+        let activity = target == MuHeader && (attention || running);
+        let width = frame.measure(Font::ui(app.fonts.ui_small), title);
+        let w = width + 16.0 + if activity { 16.0 } else { 0.0 };
+        let tab = Rect::new(x, band.y, w, band.h);
+        let hovered = app.pointer.hover == Hover::Outline(target);
+        let on = target == active && both;
+        let shade = if both { tab } else { band }.inset(0.0, 1.0);
+        draw_button(frame, p, shade, clip, hovered, on);
+        let color = if hovered || on { p.text } else { p.text_muted };
+        let left = if both { x + 8.0 } else { x };
+        let end = ui_text_small(frame, app, left, tab, title, color, clip);
+        if activity {
+            draw_activity(frame, p, (end + 10.0, cy), attention, clip);
+        }
+        hits.push((tab, target));
+        x = tab.right() + 2.0;
+    }
+    let left = if both { x } else { band.right() - BUTTON_SMALL };
+    let add = Rect::new(left, cy - BUTTON_SMALL / 2.0, BUTTON_SMALL, BUTTON_SMALL);
+    let hovered = app.pointer.hover == Hover::Outline(MuNew);
+    draw_button(frame, p, add, clip, hovered, false);
+    let color = if hovered { p.text } else { p.text_muted };
+    icons::plus(frame, center(add), 8.0, color, clip);
+    hits.push((add, MuNew));
+    hits.push((band, active));
+}
+
+/// 需要处理的会话优先；标题在收起或切到大纲时也显示这一标记。
+fn draw_activity(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    (x, y): (f32, f32),
+    attention: bool,
+    clip: Rect,
+) {
+    if attention {
+        icons::warning(frame, (x, y), p.warning, clip);
+    } else {
+        frame.rect_clipped(Rect::new(x - 3.0, y - 3.0, 6.0, 6.0), 3.0, p.accent, clip);
+    }
+}
+
+/// Mu 返回 UTC 时间，保留 Z 以区别于本地时间。往年的会话只列日期。
+fn activity_time(iso: &str, year: &str) -> String {
+    match (iso.get(5..10), iso.get(11..16)) {
+        (Some(date), Some(time)) if iso.starts_with(year) => format!("{date} {time}Z"),
+        _ => iso.get(..10).unwrap_or_default().to_owned(),
+    }
+}
+
+/// 会话已经按活动时间排好；与文件树一样只绘制落在视口里的行。
+fn draw_sessions(
+    app: &App,
+    frame: &mut Frame<'_>,
+    list: Rect,
+    scroll: f32,
+    hits: &mut Vec<(Rect, OutlineTarget)>,
+) {
+    let rows = app.mu_sessions();
+    if rows.is_empty() {
+        draw_empty_state(app, frame, (list, list), t!("mu-list-empty"), None);
+        return;
+    }
+    let p = &*app.palette;
+    let highlight = app.mu_list_highlight();
+    let focused = app.focus == Focus::Outline;
+    let year = crate::system::local_time().0.to_string();
+    let scroll = drawn_scroll(scroll);
+    let first = (scroll / TREE_ROW).floor() as usize;
+    let shown = (list.h / TREE_ROW).ceil() as usize + 1;
+    for (i, session) in rows.iter().enumerate().skip(first).take(shown) {
+        let (row, clip) = tree_row_slot(list, scroll, i, None, 0.0);
+        if row.y >= clip.bottom() {
+            break;
+        }
+        let target = OutlineTarget::MuRow(i);
+        let hovered = app.pointer.hover == Hover::Outline(target);
+        let pill = row.inset(8.0, 1.0);
+        if let Some(color) = row_color(p, highlight == Some(i), focused, hovered) {
+            frame.rect_clipped(pill, RADIUS_ROW, color, clip);
+        }
+        if session.attention || session.running {
+            let center = (pill.x + ARROW, icon_center_y(app, row, app.fonts.ui));
+            draw_activity(frame, p, center, session.attention, clip);
+        }
+        let time = activity_time(&session.updated_at, &year);
+        let right = pill.right() - 6.0 - frame.measure(Font::ui(app.fonts.ui_small), &time);
+        ui_text_small(frame, app, right, row, &time, p.text_muted, clip);
+        let left = pill.x + TITLE;
+        let title = ellipsize(
+            frame,
+            &session.title,
+            app.fonts.ui,
+            (right - left - 8.0).max(0.0),
+        );
+        ui_text(frame, app, left, row, &title, p.text, clip);
+        hits.push((row.intersect(clip), target));
+    }
 }
 
 /// 绘制标题行右端的「全部折叠」（有展开着的符号时）或「全部展开」按钮。

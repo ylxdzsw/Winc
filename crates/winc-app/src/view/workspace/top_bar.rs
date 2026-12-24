@@ -592,6 +592,9 @@ fn draw_tab(
         // 实色的强调色，与文件标签的彩色图标同样醒目。
         icons::git(frame, c, 1.0, p.accent, view);
         icon.0 + icons::FILE_WIDTH + 7.0
+    } else if doc.mu.is_some() {
+        ui_text(frame, app, icon.0 + 2.0, tab, "μ", p.accent, view);
+        icon.0 + icons::FILE_WIDTH + 7.0
     } else if doc.terminal {
         icons::terminal(
             frame,

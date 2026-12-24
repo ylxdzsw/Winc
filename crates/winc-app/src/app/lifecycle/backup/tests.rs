@@ -77,7 +77,7 @@ fn restored_session(session: &Session, present: &[usize]) -> (Editor, Restored) 
         .iter()
         .filter_map(|&at| match &session.tabs[at] {
             Tab::File(path) => Some(path.clone()),
-            Tab::Untitled(_) => None,
+            Tab::Untitled(_) | Tab::Mu(_) => None,
         })
         .collect();
     let restored = restore_prepared(
@@ -89,6 +89,42 @@ fn restored_session(session: &Session, present: &[usize]) -> (Editor, Restored) 
         },
     );
     (editor, restored)
+}
+
+#[test]
+fn mu_panes_share_one_restored_session_without_saving_its_contents() {
+    use winc_editor::{Reading, panes::Axis};
+
+    let mut editor = Editor::default();
+    let id = editor.allocate_id();
+    editor.insert_document(Document::mu(id, "Mu", "session-1".into()));
+    editor.show_reading("Mu", Reading::Loading);
+    assert_eq!(editor.documents.len(), 2);
+    assert!(editor.update_reading(id, Reading::Ready("private transcript".into())));
+    editor.active = Some(0);
+    let focused = editor.split(Axis::Row).unwrap();
+    let app = App::for_test(editor, winc_config::Config::default());
+    let draft = Document::mu(DocumentId(0), "Mu", String::new());
+    assert_eq!(app.session_tab(&draft), None);
+    let doc = app.editor.active().unwrap();
+    assert!(!Backups::wanted(doc));
+    let mut state = winc_config::State::default();
+    state.set_session(Session {
+        folder: PathBuf::from("/p"),
+        tabs: vec![app.session_tab(doc).unwrap()],
+        active: Some(0),
+        panes: app.session_panes(&[(id, 0)]),
+        ..Session::default()
+    });
+    let json = state.to_json();
+    assert!(!json.contains("private transcript"));
+    let saved = winc_config::State::parse(&json);
+    let (editor, restored) = restored_session(&saved.sessions[0], &[]);
+    let doc = editor.active().unwrap();
+    assert_eq!(doc.mu.as_deref(), Some("session-1"));
+    assert_eq!(restored.mu, [doc.id]);
+    assert_eq!(editor.panes.focused, focused);
+    assert!(editor.panes.elsewhere(doc.id));
 }
 
 #[test]

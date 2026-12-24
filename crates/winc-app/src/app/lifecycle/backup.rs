@@ -106,6 +106,8 @@ impl Written {
 pub(crate) struct Restored {
     /// 已恢复的文档及其备份文件。
     backups: Vec<(DocumentId, PathBuf)>,
+    /// 恢复时新建的 Mu 会话标签，交给界面按会话 ID 读取内容。
+    mu: Vec<DocumentId>,
     /// 磁盘上的文件在此期间被其他程序修改过的文档名。
     conflicts: Vec<String>,
     /// 占用的备份目录及其锁（见 `BackupState::lock`）。
@@ -116,7 +118,7 @@ pub(crate) struct Restored {
 
 /// 在丢弃找不到的文件、裁掉空窗格之前，把终端标签插回现场中的混合标签位置。
 ///
-/// `opened` 只对应现场的文件和备份；`existing` 用于终端恢复时复用已经创建的标签。
+/// `opened` 对应现场的非终端标签；`existing` 用于终端恢复时复用已经创建的标签。
 pub(in crate::app) fn restore_session_panes(
     editor: &mut Editor,
     session: &Session,
@@ -356,6 +358,18 @@ pub(crate) fn restore_prepared(
                 b.path.is_none() && b.file.file_name().is_some_and(|n| *n == **name)
             })
             .and_then(|backup| put_back(editor, backup)),
+            Tab::Mu(session) => (!session.is_empty()).then(|| {
+                if let Some(at) = editor
+                    .documents
+                    .iter()
+                    .position(|doc| doc.mu.as_ref() == Some(session))
+                {
+                    return at;
+                }
+                let id = editor.allocate_id();
+                restored.mu.push(id);
+                editor.insert_document(Document::mu(id, "Mu", session.clone()))
+            }),
         };
         if active_tab == Some(i) {
             active = index.map(|i| editor.documents[i].id);
@@ -528,6 +542,9 @@ impl App {
         }
         if let Some(lock) = restored.lock {
             self.adopt_lock(lock);
+        }
+        for id in restored.mu {
+            self.restore_mu(id);
         }
         for (id, file) in restored.backups {
             let Some(doc) = self.editor.document(id) else {
@@ -881,6 +898,9 @@ impl App {
     pub(in crate::app) fn session_tab(&self, doc: &winc_editor::Document) -> Option<Tab> {
         if doc.terminal {
             return None;
+        }
+        if let Some(session) = &doc.mu {
+            return (!session.is_empty()).then(|| Tab::Mu(session.clone()));
         }
         let backed_up = self.backup.written.contains_key(&doc.id);
         match &doc.path {

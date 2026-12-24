@@ -656,6 +656,10 @@ impl App {
             focus if focus.is_field() => {
                 if let Some(content) = self.clipboard_text() {
                     self.edit_field(|field| field.insert(&content));
+                } else if focus == Focus::MuPrompt
+                    && let Some(png) = self.clipboard.png()
+                {
+                    self.paste_mu_image(png);
                 }
             }
             Focus::Editor => self.paste_into_editor(),

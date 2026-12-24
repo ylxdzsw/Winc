@@ -136,6 +136,7 @@ impl App {
                 caret_motion: None,
             },
             release_notes: Default::default(),
+            mu: Default::default(),
             wallpaper: Default::default(),
             key_path: Default::default(),
             panels: crate::app::workspace::Panels {

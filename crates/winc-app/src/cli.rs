@@ -396,7 +396,7 @@ fn percent_encode(path: &[u8]) -> String {
 
 /// 拆出 `路径:行:列` 或 `路径:行` 末尾的行号和列号，返回时减 1 成为从 0 起；末尾不是正整数或
 /// 前面的路径为空时返回 `None`。
-fn position(text: &str) -> Option<(&str, Option<usize>, Option<usize>)> {
+pub(crate) fn position(text: &str) -> Option<(&str, Option<usize>, Option<usize>)> {
     let number = |s: &str| -> Option<usize> {
         (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
             .then(|| s.parse::<usize>().ok())

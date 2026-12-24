@@ -168,8 +168,16 @@ impl App {
             return;
         }
 
+        if self.focus == Focus::Editor && self.mu_prompt_doc().is_some() && !cmd {
+            match &event.logical_key {
+                Key::Named(NamedKey::Enter | NamedKey::Tab) => return self.focus_mu_prompt(),
+                Key::Character(c) if c != " " => self.focus_mu_prompt(),
+                _ => {}
+            }
+        }
         match self.focus {
             Focus::Editor => self.on_key_editor(&EditorKey::of(event), cmd),
+            Focus::MuPrompt => self.on_key_mu_prompt(event, &base, cmd),
             Focus::Search | Focus::Replace => self.on_key_search(event, &base, cmd),
             Focus::Prompt => self.on_key_prompt(event, &base, cmd),
             Focus::Picker => self.on_key_picker(event, &base, cmd),

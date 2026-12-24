@@ -97,8 +97,15 @@ pub(super) fn with_cx<R>(
     let p = &*app.palette;
     let doc = app.editor.active().and_then(|d| d.path.clone());
     let remote = app.config.markdown_remote_images != Some(false);
-    let image_path =
-        |url: &str| crate::app::preview::markdown::image_path(doc.as_deref(), url, remote);
+    let mu = app.active_mu_id().and(app.editor.root());
+    let image_path = |url: &str| {
+        if let Some(root) = mu {
+            // 回放不发起外部图片请求，只按对象摘要从工作区所在主机取附件。
+            let hash = crate::app::mu::object_name(url)?;
+            return Some(winc_backend::join(root, &format!(".mu/objects/{hash}")));
+        }
+        crate::app::preview::markdown::image_path(doc.as_deref(), url, remote)
+    };
     let token = |kind| p.token(kind);
     let markdown = &mut app.preview.markdown;
     let mut cx = Cx {

@@ -251,6 +251,7 @@ impl App {
             }
             _ if self.panels.name_input.is_some() => self.submit_name_input(),
             Target::Search => self.click_search(x, y),
+            Target::MuPrompt => self.click_mu_prompt(x, y),
             // 双击分隔条恢复默认宽度。
             Target::Splitter if self.click_count(x, y) == 2 => {
                 self.panels.sidebar.width = DEFAULT_PANEL_WIDTH;

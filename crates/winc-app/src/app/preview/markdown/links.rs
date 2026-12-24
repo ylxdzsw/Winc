@@ -171,6 +171,38 @@ impl App {
             }
             return;
         }
+        if self.active_mu_id().is_some()
+            && !system::openable_url(url)
+            && let Some(root) = self.editor.root()
+        {
+            // 会话没有文件路径。引用以主目录为基准，绝对路径也由运行 Mu 的主机解释。
+            let raw = url.strip_prefix("file://").unwrap_or(url);
+            let (raw, anchor) = raw.split_once('#').unwrap_or((raw, ""));
+            let raw = percent_decode(raw);
+            let (name, line, col) = crate::cli::position(&raw).unwrap_or((&raw, None, None));
+            let line = line.or_else(|| {
+                anchor
+                    .strip_prefix('L')?
+                    .split('-')
+                    .next()?
+                    .parse::<usize>()
+                    .ok()?
+                    .checked_sub(1)
+            });
+            if winc_backend::names_host(name) || name.contains("://") {
+                return;
+            }
+            let path = winc_backend::resolve(root, name)
+                .unwrap_or_else(|| winc_editor::wsl::resolve(root, name));
+            if !self.may_be_file(&path) {
+                self.flash(t!("preview-markdown-link-file-not-found"));
+            } else if let Some(line) = line {
+                self.open_path_then(&path, move |app| app.jump_to(line, col.unwrap_or(0), 0));
+            } else {
+                self.open_markdown_file(&path, url);
+            }
+            return;
+        }
         let local = self
             .editor
             .active()

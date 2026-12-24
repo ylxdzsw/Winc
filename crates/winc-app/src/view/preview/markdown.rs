@@ -192,6 +192,10 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let blank = live.as_ref().is_some_and(|l| l.blank);
     let loaded = std::mem::take(&mut app.preview.markdown.loaded);
     let toggled = app.preview.markdown.toggled_now.take();
+    // 跟随新消息；用户上滚查看历史或正在展开命令时不移动视口。
+    let follow_mu = app.active_mu_id().is_some()
+        && toggled.is_none()
+        && app.preview.markdown.scroll() + 1.0 >= app.preview.markdown.max_scroll();
     let refold = std::mem::take(&mut app.preview.markdown.refold);
     // 很长的文档只保留这个范围内的块的排版结果：视口前后各两屏，以及光标、选区所在的块前后。
     let near = {
@@ -254,6 +258,9 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>, area: Rect) {
     let mut laid = app.preview.markdown.layout.take().expect("刚放进去");
 
     let max = (app.preview.markdown.height - area.h).max(0.0);
+    if follow_mu {
+        app.preview.markdown.scroll_to(max);
+    }
     let scroll = app.preview.markdown.scroll().min(max);
     let origin_y = area.y + pad - scroll;
     if let Some((before, slide, reordered)) = before {

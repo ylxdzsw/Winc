@@ -45,6 +45,8 @@ pub enum NoticeAction {
     ReleaseNotes(Option<String>),
     /// 「打开项目」：打开该项目文件。
     OpenProject(PathBuf),
+    /// 切回发出通知的会话，只在原工作区中打开。
+    OpenMu(PathBuf, String),
     /// 「打开设置」：在设置中显示 `Ctrl` 与这个字符的组合归 Vim 还是编辑器的一行。
     VimKey(char),
 }
@@ -87,6 +89,7 @@ impl NoticeAction {
             NoticeAction::Reveal(_) => crate::system::reveal_label(),
             NoticeAction::SaveAsAdmin(_) => t!("workspace-save-admin"),
             NoticeAction::OpenProject(_) => t!("workspace-notice-open-project"),
+            NoticeAction::OpenMu(..) => t!("mu-open"),
             NoticeAction::TrustGitRepository(_) => t!("workspace-notice-trust-repository"),
         }
     }
@@ -305,6 +308,11 @@ impl App {
                 self.open_release_notes(crate::release_notes::Scope::Since(previous));
             }
             NoticeAction::OpenProject(file) => self.open_project_file(&file),
+            NoticeAction::OpenMu(root, id) => {
+                if self.editor.root() == Some(root.as_path()) {
+                    self.open_mu(&id);
+                }
+            }
             NoticeAction::VimKey(c) => self.show_setting(Setting::VimKey(c)),
         }
         self.request_redraw();

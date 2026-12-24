@@ -510,6 +510,7 @@ impl App {
             UserEvent::RemoteHealth => self.request_redraw(),
             UserEvent::RemoteClosed(target) => self.remote_closed(&target),
             UserEvent::ReleaseNotes(notes) => self.show_release_notes(notes),
+            UserEvent::Mu => self.poll_mu(),
             done @ (UserEvent::GitStatus
             | UserEvent::GitContent
             | UserEvent::GitCombined
@@ -572,11 +573,11 @@ impl App {
             }
             UserEvent::TerminalPaste(id, text) => self.confirmed_terminal_paste(id, text),
             UserEvent::TerminalImageSaved(id, result) => self.terminal_image_saved(id, result),
-            UserEvent::TerminalQuit(ok) => {
+            UserEvent::TerminalQuit(ok) | UserEvent::MuClose(ok) => {
                 if let Some(request) = self.closing.confirming.take()
                     && ok
                 {
-                    self.request_close(request);
+                    self.close_after_confirmation(request);
                 }
             }
             UserEvent::CloseConfirmed(ok) => self.close_confirmed(ok),
@@ -928,16 +929,19 @@ impl App {
         self.remember_window();
         self.vim_persist();
         self.save_session();
+        // 其他窗口可能取消退出；等到真正退出并记下会话 ID 后再结束后台任务。
+        self.shutdown_mu();
     }
 
     /// 退出前是否需要询问用户：开了关闭前确认，存在退出时不会写入备份的未保存文档
-    /// （[`App::kept_on_quit`]），或终端中有程序在运行（[`App::terminal_busy`]）。
+    /// （[`App::kept_on_quit`]），或有终端程序或 Mu 会话在运行。
     ///
     /// macOS 上为假时 `⌘Q`、注销和关机直接退出，退出前在 [`App::prepare_exit`] 中写入备份；为真时
     /// 取消本次退出，回到事件循环询问，注销和关机也随之中断。
     pub(crate) fn asks_before_quit(&self) -> bool {
         self.config.confirm_close == Some(true)
             || self.terminal_busy()
+            || self.any_mu_running()
             || !self.unsaved_on_quit().is_empty()
     }
 

@@ -142,6 +142,7 @@ impl App {
         };
         // 启动在后台进行：远端要发出请求，本机在有的系统上要走遍整棵目录树。启动失败（例如超出
         // 系统允许的监视数量）时没有监视，由 `check_disk` 在窗口重新获得焦点时检查。
+        self.detect_mu();
         self.start_watcher(root);
         self.index_folder();
     }
@@ -301,6 +302,7 @@ impl App {
         }
 
         self.run_configs_changed(changes.rescan, &changes.paths);
+        self.mu_paths_changed(changes.rescan, &changes.paths);
         self.sync_documents(|path| changes.rescan || changes.paths.iter().any(|p| p == path));
         // 全局搜索只重搜变化涉及的文件：打开的目录较大（例如整个主目录）时，其他程序持续写入，
         // 每次都全部重搜的开销过大。只有系统报告丢失通知（`rescan`）时才全部重搜。

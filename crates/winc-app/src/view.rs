@@ -32,6 +32,7 @@ mod diff;
 mod editor;
 mod fields;
 mod git;
+pub(crate) mod mu;
 mod overlays;
 #[cfg(all(test, unix))]
 pub(crate) use overlays::NOTICE_TEXT_X;
@@ -65,7 +66,13 @@ pub(crate) fn base(app: &App) -> [(Rect, Color); 3] {
         (l.sidebar, p.sidebar_bg),
         (l.top_bar, p.editor_bg),
         // 拆分后编辑区只是前台窗格的那一块：底色铺满整个卡片。
-        (app.panes.card.unwrap_or(l.editor), p.editor_bg),
+        (
+            app.panes.card.unwrap_or(Rect {
+                h: l.editor.h + l.mu_prompt.h,
+                ..l.editor
+            }),
+            p.editor_bg,
+        ),
     ]
 }
 
@@ -92,6 +99,7 @@ fn draw_pane(app: &mut App, frame: &mut Frame<'_>, front: bool) {
         app.sync_merge_panes();
     }
     draw_editor(app, frame);
+    mu::draw(app, frame);
     editor::draw_split(app, frame);
     preview::markdown::draw_diagram_view(app, frame);
     git::merge::draw_side_panes(app, frame);

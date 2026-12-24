@@ -11,6 +11,7 @@ pub(super) fn session_json(session: &Session) -> Json {
     let tab = |tab: &Tab| match tab {
         Tab::File(file) => path(file),
         Tab::Untitled(name) => Json::object(vec![("untitled", Json::String(name.clone()))]),
+        Tab::Mu(id) => Json::object(vec![("mu", Json::String(id.clone()))]),
     };
     let mut items = vec![
         ("folder", path(&session.folder)),

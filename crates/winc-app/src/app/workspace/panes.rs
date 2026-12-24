@@ -120,6 +120,8 @@ struct ParkedPane {
     /// 只用其中 [`PANE_AREAS`] 的部分。
     scrollbars: Scrollbars,
     preview: PanePreview,
+    /// 同一会话在两个窗格里共享文稿，但折行、滚动和点击位置随窗格走。
+    mu_prompt: Option<(DocumentId, crate::field::FieldView)>,
     /// 日志视图在绘制时更新的状态。
     log: crate::app::git::log::LogFrame,
     /// 最近一次从前台换下时的标签栏控件：标签、新建和列表按钮、预览切换与浏览器按钮。
@@ -136,6 +138,7 @@ impl ParkedPane {
             hits: Vec::new(),
             scrollbars: Scrollbars::default(),
             preview: PanePreview::default(),
+            mu_prompt: None,
             log: Default::default(),
             controls: Vec::new(),
         }
@@ -271,6 +274,7 @@ impl App {
         // 换下的窗格保留当前的标签栏控件，系统命中测试据此把它们排除在标题栏之外；临时换到前台
         // 再换回（悬停判断、绘制提示等）后也不丢失。
         let controls = self.tab_bar_controls();
+        let prompt = self.mu_prompt_doc();
         if !self.editor.focus_pane(pane) {
             return false;
         }
@@ -281,6 +285,14 @@ impl App {
             None => ParkedPane::new(pane),
         };
         self.exchange_pane_ui(&mut parked);
+        let entering = parked.mu_prompt.take();
+        parked.mu_prompt =
+            prompt.map(|doc| (doc, std::mem::take(&mut self.mu_draft_mut(doc).view)));
+        if let Some((doc, view)) = entering
+            && self.mu_prompt_doc() == Some(doc)
+        {
+            self.mu_draft_mut(doc).view = view;
+        }
         parked.id = old;
         parked.controls = controls;
         self.panes.parked.push(parked);

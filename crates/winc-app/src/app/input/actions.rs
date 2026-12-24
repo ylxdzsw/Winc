@@ -608,6 +608,9 @@ impl App {
             GitRevertChange => self.revert_change_at_caret(),
             ShowCommit => self.show_commit(),
             ShowOutline => self.show_outline(),
+            NewMuSession => self.new_mu(),
+            OpenMuSession => self.show_mu_sessions(),
+            AskMu => self.ask_mu(),
             ToggleTerminal => self.toggle_terminal(),
             ToggleTerminalPanel => self.click_terminal_button(),
             EnableTerminal => self.settings_toggle(crate::layout::Setting::TerminalModule),
@@ -656,8 +659,13 @@ impl App {
     /// 命令当前是否可用：属于某个模块的命令只在模块开着时可用。
     pub(in crate::app) fn action_available(&self, action: Action) -> bool {
         match action {
+            Action::NewMuSession | Action::OpenMuSession => return self.mu_available(),
+            Action::AskMu => return self.mu_available() && self.active_mu_id().is_none(),
             Action::Save | Action::SaveAs
-                if self.editor.active().is_some_and(|doc| doc.terminal) =>
+                if self
+                    .editor
+                    .active()
+                    .is_some_and(|doc| doc.terminal || doc.mu.is_some()) =>
             {
                 return false;
             }

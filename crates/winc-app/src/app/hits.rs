@@ -4,6 +4,14 @@
 
 use super::*;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MuButton {
+    Send,
+    Stop,
+    Retry,
+    Approve,
+}
+
 /// 本帧绘制时记录的可点击范围与位置。
 #[derive(Default)]
 pub struct Hits {
@@ -13,6 +21,8 @@ pub struct Hits {
     pub(crate) start: Vec<(Rect, StartAction)>,
     /// 无法打开的文件的占位页上，各按钮的位置。
     pub(crate) placeholder: Vec<(Rect, PlaceholderAction)>,
+    /// 各窗格底部的 Mu 操作按钮，绑定到绘制时的文档。
+    pub(crate) mu_buttons: Vec<(Rect, (DocumentId, MuButton))>,
     /// 已折叠行末尾 `⋯` 的可点击区域和行号，绘制时记录，点击后展开。
     pub(crate) folded: Vec<(Rect, usize)>,
     /// 超长行截断说明中「显示整行」的可点击区域和行号，绘制时记录。
@@ -140,6 +150,7 @@ impl Hits {
         let Hits {
             start,
             placeholder,
+            mu_buttons,
             folded,
             long_lines,
             commit,
@@ -199,6 +210,7 @@ impl Hits {
         selection_tools.clear();
         suggest.clear();
         placeholder.clear();
+        mu_buttons.clear();
         folded.clear();
         long_lines.clear();
         commit.clear();

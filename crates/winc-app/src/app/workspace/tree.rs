@@ -963,6 +963,7 @@ impl App {
             TreeTool::NewFile => self.start_new_entry(false),
             TreeTool::NewFolder => self.start_new_entry(true),
             TreeTool::Refresh => {
+                self.detect_mu();
                 self.rescan_tree(|_| {});
                 self.picker_invalidate();
             }
