@@ -87,6 +87,8 @@ pub struct Backup {
     body: u64,
     /// 写备份时磁盘文件的修改时间。
     pub mtime: Option<Stamp>,
+    /// 离线恢复远端文档时没有原文件可读，需同时保留其大小才能核对保存基线。
+    disk_len: u64,
     /// 备份时的选区，恢复后光标回到原处。
     pub selection: Selection,
     /// 备份时的标签序号（从 0 起）；备份头中缺失时为 `usize::MAX`。
@@ -228,6 +230,12 @@ impl Backups {
             ("tab".to_owned(), number(tab)),
         ];
         if let Some(path) = &doc.path {
+            if winc_backend::is_remote(path) {
+                fields.push((
+                    "diskLen".to_owned(),
+                    Json::Number(doc.disk_stamp().1 as f64),
+                ));
+            }
             let path = path.to_string_lossy().into_owned();
             fields.push(("path".to_owned(), Json::String(path)));
         }
@@ -326,10 +334,13 @@ impl Backup {
     /// 同 [`Backup::text`]；这时不读对应的文件。
     pub fn read(&self) -> io::Result<BackupRead> {
         let text = self.text()?;
-        let file = self.path.as_deref().filter(|path| path.exists());
+        let file = self
+            .path
+            .as_deref()
+            .filter(|path| !winc_backend::is_remote(path) && path.exists());
         let file = file.map(|path| {
             let path = crate::canonical_path(path);
-            let opened = Document::read(&path, false, None, None);
+            let opened = Document::read_any(&path);
             (path, opened)
         });
         Ok(BackupRead { text, file })
@@ -466,9 +477,11 @@ impl Editor {
             }
             (Some(path), None) => {
                 let id = self.allocate_id();
-                self.documents
-                    .push(Document::missing(id, path.clone(), backup.mtime));
-                Some(self.documents.len() - 1)
+                let mut doc = Document::missing(id, path.clone(), backup.mtime);
+                if winc_backend::is_remote(path) {
+                    doc.restore_remote_base(backup.disk_len);
+                }
+                Some(self.insert_document(doc))
             }
             (None, _) => None,
         };
@@ -546,6 +559,7 @@ fn read_header(file: &Path) -> Option<Backup> {
             .map(PathBuf::from),
         body: first.len() as u64,
         mtime,
+        disk_len: count("diskLen").unwrap_or(0) as u64,
         selection: Selection::new(count("anchor")?, count("head")?),
         tab: count("tab").unwrap_or(usize::MAX),
         conflict: header

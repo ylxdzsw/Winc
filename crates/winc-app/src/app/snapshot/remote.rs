@@ -38,6 +38,119 @@ fn typed(app: &mut App, text: &str) {
     app.edit_field(|field| field.insert(text));
 }
 
+/// 已知目录下新建不必重新读文件、目录或配置；不同文件名仍按各自的规则匹配。
+fn warm_remote_create() {
+    let dir = sample_folder("remote-warm");
+    std::fs::write(
+        dir.join(".editorconfig"),
+        "root = true\n[*.rs]\nend_of_line = crlf\n",
+    )
+    .unwrap();
+    let target = loopback("remote-warm");
+    let root = winc_backend::virtual_path(&target, dir.as_os_str().as_bytes());
+    let mut app = blank_app(false);
+    app.editor.open_folder(&root).unwrap();
+    app.request_redraw();
+    app.open_path(&root.join("a.txt"));
+    app.start_new_entry(false);
+    typed(&mut app, "warm.rs");
+    let before = remote::requests(&target);
+    app.submit_name_input();
+    assert_eq!(remote::requests(&target) - before, 1);
+    let ws = app.editor.workspace.as_ref().unwrap();
+    assert_eq!(ws.current_path(), Some(root.join("warm.rs").as_path()));
+    let doc = app.editor.active_mut().unwrap();
+    assert_eq!(doc.line_ending, winc_core::LineEnding::CrLf);
+    doc.execute(Command::Insert("hello".into()), 10, 4);
+    app.save_active();
+    assert_eq!(remote::requests(&target) - before, 2);
+    assert_eq!(std::fs::read(dir.join("warm.rs")).unwrap(), b"hello");
+    remote::disconnect(&target);
+}
+
+/// 服务进程已写入，但回送保存应答时断线。重新连接只核对那一版，绝不重放或吃掉后续输入。
+fn interrupted_remote_edit() {
+    use std::io::{self, Write};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct CutReply(io::PipeWriter, Arc<AtomicBool>);
+    impl Write for CutReply {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if self.1.load(Ordering::Relaxed) {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.0.write(data)
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.0.flush()
+        }
+    }
+
+    let dir = sample_folder("remote-interrupted");
+    let local = dir.join("a.txt");
+    std::fs::write(&local, "base").unwrap();
+    let target = winc_backend::Target::connector("interrupted").unwrap();
+    let file = winc_backend::virtual_path(&target, local.as_os_str().as_bytes());
+    let (requests, to_server) = io::pipe().unwrap();
+    let (replies, from_server) = io::pipe().unwrap();
+    let cut = Arc::new(AtomicBool::new(false));
+    let output = CutReply(from_server, cut.clone());
+    std::thread::spawn(move || {
+        let _ = remote::serve(requests, output);
+    });
+    remote::register(
+        target.clone(),
+        remote::Connection::over(replies, to_server).unwrap(),
+    );
+    let mut app = blank_app(false);
+    app.open_path(&file);
+    let insert = |app: &mut App, s: &str| {
+        app.editor
+            .active_mut()
+            .unwrap()
+            .execute(Command::Insert(s.into()), 10, 4);
+    };
+    insert(&mut app, "first ");
+    cut.store(true, Ordering::Relaxed);
+    app.save_active();
+    assert_eq!(std::fs::read(&local).unwrap(), b"first base");
+    let doc = app.editor.active().unwrap();
+    assert!(doc.is_dirty() && doc.unconfirmed_bytes().is_some());
+    insert(&mut app, "second ");
+    let target = loopback("interrupted");
+    app.sync_documents(|_| true);
+    let doc = app.editor.active_mut().unwrap();
+    assert!(doc.is_dirty() && !doc.in_conflict() && doc.unconfirmed_bytes().is_none());
+    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), "first second base");
+    doc.execute(Command::Undo, 10, 4);
+    assert!(!doc.is_dirty());
+    assert_eq!(std::fs::read(&local).unwrap(), b"first base");
+
+    // 离线重开已关闭的文本无需连接；两边都改过时保留输入并提示冲突。
+    app.close_tab(0);
+    remote::disconnect(&target);
+    app.open_path(&file);
+    assert_eq!(
+        app.editor
+            .active()
+            .unwrap()
+            .text_range(0, usize::MAX)
+            .unwrap(),
+        "first base"
+    );
+    insert(&mut app, "mine ");
+    std::fs::write(&local, "theirs").unwrap();
+    let target = loopback("interrupted");
+    app.sync_documents(|_| true);
+    let doc = app.editor.active().unwrap();
+    assert!(doc.is_dirty() && doc.in_conflict());
+    assert!(doc.text_range(0, usize::MAX).unwrap().contains("mine "));
+    app.resolve_conflict(ConflictAction::Compare);
+    assert!(app.editor.active().unwrap().diff.is_some());
+    assert_eq!(std::fs::read(&local).unwrap(), b"theirs");
+    remote::disconnect(&target);
+}
+
 /// 连接远端主机的面板中各行的文字。
 fn titles(app: &App) -> Vec<String> {
     let list = app.overlays.picker.remote.as_ref().unwrap();
@@ -71,6 +184,8 @@ fn a_folder_on_a_connected_host_opens_as_the_workspace() {
     app.config.git_enabled = Some(true);
     // 测试线程相当于界面线程：不允许等待远端的应答，后台任务就地执行时除外。
     remote::forbid_blocking();
+    warm_remote_create();
+    interrupted_remote_edit();
     folders_on_a_remote_host_are_not_taken_for_files();
     diff::a_remote_diff_keeps_its_working_tree_side();
     crumb_menus_on_a_remote_host_list_the_folder();
@@ -531,49 +646,53 @@ fn a_long_copy_shows_its_progress_and_can_be_cancelled() {
     assert_eq!(app.status.message.as_deref(), Some("已取消下载"));
 }
 
-/// 写入的内容延迟 `delay` 之后才到达 `inner`，各次写入互不等待：模拟网络的延迟。
-struct Delayed(std::sync::mpsc::Sender<(std::time::Instant, Vec<u8>)>);
-
-impl Delayed {
-    fn new(mut inner: impl std::io::Write + Send + 'static, delay: std::time::Duration) -> Self {
-        let (sender, queue) = std::sync::mpsc::channel::<(std::time::Instant, Vec<u8>)>();
-        std::thread::spawn(move || {
-            for (sent, data) in queue {
-                let due = sent + delay;
-                std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
-                if inner.write_all(&data).and_then(|()| inner.flush()).is_err() {
-                    return;
-                }
-            }
-        });
-        Self(sender)
-    }
+/// 模拟 Connector 的标准输入：每段至多 64 KiB，下一段或 flush 都要等上一段的确认。
+/// 标准输出仍是本机管道。这里测量的是请求的等待，不模拟下载带宽或界面线程的并发。
+struct Delayed {
+    pipe: std::io::PipeWriter,
+    delay: Duration,
+    ready: Instant,
+    writes: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl std::io::Write for Delayed {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
-        let sent = self.0.send((std::time::Instant::now(), data.to_vec()));
-        sent.map(|()| data.len())
-            .map_err(|_| std::io::ErrorKind::BrokenPipe.into())
+        self.flush()?;
+        let n = data.len().min(64 << 10);
+        self.pipe.write_all(&data[..n])?;
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.ready = Instant::now() + self.delay;
+        Ok(n)
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
+        std::thread::sleep(self.ready.saturating_duration_since(Instant::now()));
         Ok(())
     }
 }
 
-/// 往返延迟为 `delay` 的进程内连接，其余同 [`loopback`]。
-fn slow_loopback(name: &str, delay: std::time::Duration) -> winc_backend::Target {
+/// 往返延迟为 `delay` 的进程内连接和已发出的消息计数。
+fn slow_loopback(
+    name: &str,
+    delay: Duration,
+) -> (winc_backend::Target, Arc<std::sync::atomic::AtomicU64>) {
     let (requests, to_server) = std::io::pipe().unwrap();
     let (replies, from_server) = std::io::pipe().unwrap();
     std::thread::spawn(move || {
         let _ = remote::serve(requests, from_server);
     });
     let target = winc_backend::Target::connector(name).unwrap();
-    let delayed = Delayed::new(to_server, delay);
+    let writes = Arc::new(std::sync::atomic::AtomicU64::default());
+    let delayed = Delayed {
+        pipe: to_server,
+        delay,
+        ready: Instant::now(),
+        writes: writes.clone(),
+    };
     let connection = remote::Connection::over(replies, delayed).unwrap();
     remote::register(target.clone(), connection);
-    target
+    (target, writes)
 }
 
 /// 测量：各项常用操作各发出多少个请求，以及在 250 毫秒的往返延迟下各用多久。
@@ -601,18 +720,25 @@ fn measure_remote_round_trips() {
             "-qm",
             "init",
         ]);
-    let target = slow_loopback("trips", std::time::Duration::from_millis(250));
+    let (target, writes) = slow_loopback("trips", Duration::from_millis(250));
     let root = winc_backend::virtual_path(&target, dir.as_os_str().as_bytes());
     let mut app = blank_app(false);
     app.config.remote_enabled = Some(true);
     app.config.git_enabled = Some(true);
     remote::forbid_blocking();
+    let messages = || writes.load(std::sync::atomic::Ordering::Relaxed);
     let mut last = remote::requests(&target);
+    let mut sent = messages();
     let mut clock = std::time::Instant::now();
     let mut step = |what: &str| {
         let now = remote::requests(&target);
         let spent = clock.elapsed().as_secs_f32();
-        eprintln!("TRIPS {:>3} 个请求 {spent:>5.2} 秒  {what}", now - last);
+        eprintln!(
+            "TRIPS {:>3} 个请求 {:>3} 条消息 {spent:>5.2} 秒  {what}",
+            now - last,
+            messages() - sent
+        );
+        sent = messages();
         (last, clock) = (now, std::time::Instant::now());
     };
     app.open_folder(&root);
@@ -624,6 +750,10 @@ fn measure_remote_round_trips() {
     step("打开一个文件（两层目录）");
     app.open_path(&root.join("src/deep/er/x.rs"));
     step("打开一个文件（四层目录）");
+    app.start_new_entry(false);
+    typed(&mut app, "new.rs");
+    app.submit_name_input();
+    step("新建文件（独占创建与后台刷新合计）");
     let doc = app.editor.active_mut().unwrap();
     doc.apply(winc_core::edit::replace_selection(
         doc.text().rope().unwrap(),

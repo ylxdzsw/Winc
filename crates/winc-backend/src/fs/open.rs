@@ -3,7 +3,8 @@
 #[cfg(test)]
 mod tests;
 
-use std::io::{self, Read, Seek};
+use std::borrow::Cow;
+use std::io::{self, Cursor, Read, Seek};
 use std::path::Path;
 
 use super::Metadata;
@@ -56,11 +57,9 @@ impl Opened {
             Source::Remote(target, path) => Ok(Box::new(Sequential {
                 target,
                 path,
-                prefix: &self.prefix.0,
-                offset: 0,
-                // 文件是空的、或开头的部分已是全部内容时，读完它就结束。
-                ended: self.prefix.1 && self.prefix.0.is_empty(),
-                complete: self.prefix.1,
+                chunk: Cursor::new(Cow::Borrowed(&self.prefix.0)),
+                offset: self.prefix.0.len() as u64,
+                end: self.prefix.1,
             })),
         }
     }
@@ -75,34 +74,26 @@ impl Opened {
 struct Sequential<'a> {
     target: &'a Target,
     path: &'a [u8],
-    /// 打开时已取回的开头部分，以及它是否已是全部内容。
-    prefix: &'a [u8],
-    complete: bool,
+    /// 第一段借用打开时取回的开头，之后每次保留一段应答。
+    chunk: Cursor<Cow<'a, [u8]>>,
+    /// 下一段的起点；当前这段已到文件末尾时不再请求。
     offset: u64,
-    ended: bool,
+    end: bool,
 }
 
 impl Read for Sequential<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.ended || buf.is_empty() {
-            return Ok(0);
-        }
-        // 已取回的开头部分直接给出，不发请求。
-        let taken = usize::try_from(self.offset).unwrap_or(usize::MAX);
-        if let Some(rest) = self.prefix.get(taken..).filter(|rest| !rest.is_empty()) {
-            let count = rest.len().min(buf.len());
-            buf[..count].copy_from_slice(&rest[..count]);
-            self.offset += count as u64;
-            self.ended = self.complete && count == rest.len();
+        let count = self.chunk.read(buf)?;
+        if count != 0 || self.end || buf.is_empty() {
             return Ok(count);
         }
-        let len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+        // 按协议上限预读，避免调用方每读一小段就往返一次。
         let connection = remote::connection(self.target)?;
-        let (data, end) = connection.read_range(self.path, self.offset, len)?;
-        buf[..data.len()].copy_from_slice(&data);
+        let (data, end) = connection.read_range(self.path, self.offset, remote::MAX_READ)?;
         self.offset += data.len() as u64;
-        self.ended = end;
-        Ok(data.len())
+        self.chunk = Cursor::new(Cow::Owned(data));
+        self.end = end;
+        self.chunk.read(buf)
     }
 }
 

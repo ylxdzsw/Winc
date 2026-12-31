@@ -538,6 +538,7 @@ impl App {
             self.vim_store_marks(id);
         }
         if let Some(doc) = self.editor.close(index) {
+            self.disk.loads.remember(&doc);
             self.forget_git_document(doc.id, doc.path.as_deref());
             self.preview.markdown.forget(doc.id);
             self.preview.latex.forget(doc.id);
@@ -563,6 +564,7 @@ impl App {
             _ => self.editor.close(index),
         };
         if let Some(doc) = closed {
+            self.disk.loads.remember(&doc);
             if doc.terminal {
                 self.close_editor_terminal_session(doc.id);
             }

@@ -512,11 +512,18 @@ impl App {
             }
             Ok(reached) if self.remote_enabled() => {
                 let folder = reached.into_folder();
+                let restoring = self.remote.after == After::Restore || self.remote.lost;
                 self.remote.lost = false;
                 if self.editor.root() == Some(folder.as_path()) {
                     // 重新连接到已打开的目录：按窗口重新获得焦点处理，重读文件树和文档。
+                    if restoring {
+                        self.remote_restored(&folder);
+                    }
                     self.detect_mu();
                     self.check_disk();
+                } else if self.remote.after == After::Restore {
+                    // 自动重连期间已切换工作区，不重开旧目录。
+                    return;
                 } else {
                     self.open_folder(&folder);
                 }

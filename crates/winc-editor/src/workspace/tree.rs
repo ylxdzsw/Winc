@@ -647,9 +647,55 @@ impl Workspace {
         Ok(path)
     }
 
+    /// 把刚确认新建的普通文件直接插入已读目录。返回假时由调用方按通常的方式刷新。
+    pub fn insert_created_file(&mut self, path: &Path) -> bool {
+        let Some(entries) = path.parent().and_then(|dir| self.children.get_mut(dir)) else {
+            return false;
+        };
+        let name = segment_name(path).into_owned();
+        if HIDDEN.contains(&name.as_str()) || entries.iter().any(|e| e.path == path) {
+            return false;
+        }
+        let at = entries
+            .partition_point(|e| e.kind == EntryKind::Dir || natural_cmp(&e.name, &name).is_lt());
+        let mut next = Vec::with_capacity(entries.len() + 1);
+        next.extend_from_slice(&entries[..at]);
+        next.push(DirEntry {
+            path: path.to_owned(),
+            name,
+            kind: EntryKind::File,
+            symlink: false,
+        });
+        next.extend_from_slice(&entries[at..]);
+        *entries = next.into();
+        self.reveal(path);
+        true
+    }
+
     /// 在磁盘上新建了 `path` 之后更新文件树：重新读取，展开到它所在的位置并选中它。
     pub fn created(&mut self, path: &Path) {
-        self.refresh();
+        if winc_backend::is_remote(path) {
+            // 名字可能带多级目录：沿途补读缓存里还缺少新子项的目录，没缓存的由 reveal 一起要。
+            let mut changed = Vec::new();
+            for child in path.ancestors() {
+                let Some(entries) = child.parent().and_then(|dir| self.children.get(dir)) else {
+                    continue;
+                };
+                if child != path
+                    && entries
+                        .iter()
+                        .any(|e| e.kind == EntryKind::Dir && e.path == child)
+                {
+                    break;
+                }
+                changed.push(child.to_path_buf());
+            }
+            if !changed.is_empty() {
+                self.refresh_paths(&changed);
+            }
+        } else {
+            self.refresh();
+        }
         self.reveal(path);
     }
 
@@ -857,21 +903,12 @@ fn flatten(
     }
 }
 
-/// 在工作区 `root` 里的目录 `dir` 中新建文件（内容为 `contents`）或目录 `name`，返回其路径；规则见
-/// [`Workspace::create`]。
-///
-/// 只访问磁盘、不改文件树，可以在后台线程上调用；完成后把路径交给 [`Workspace::created`]。
+/// 校验工作区 `root` 里的目录 `dir` 下要新建的名字，返回路径；不访问磁盘。
 ///
 /// # Errors
 ///
-/// 同 [`Workspace::create`]。
-pub fn create_at(
-    root: &Path,
-    dir: &Path,
-    name: &str,
-    kind: EntryKind,
-    contents: &[u8],
-) -> io::Result<PathBuf> {
+/// 名称无效或越出工作区时返回 `InvalidInput`。
+pub fn entry_path(root: &Path, dir: &Path, name: &str) -> io::Result<PathBuf> {
     let name = name.trim().trim_matches('/');
     let invalid = name.is_empty()
         || name
@@ -894,22 +931,64 @@ pub fn create_at(
         ));
     }
 
-    if winc_backend::fs::exists(&path) {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            t!("workspace-tree-name-taken"),
-        ));
-    }
+    Ok(path)
+}
 
-    match kind {
-        EntryKind::Dir => winc_backend::fs::create_dir_all(&path)?,
-        EntryKind::File => {
-            if let Some(parent) = path.parent() {
-                winc_backend::fs::create_dir_all(parent)?;
-            }
-            winc_backend::fs::create_new(&path, contents)?;
-        }
+/// 由新建操作本身判定是否重名，不预先查询。
+fn create_error(error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        io::Error::new(error.kind(), t!("workspace-tree-name-taken"))
+    } else {
+        error
     }
+}
+
+/// 在 `dir` 下按 [`entry_path`] 给出的路径新建空文件，返回它的文件信息。远端只需一次往返。
+///
+/// # Errors
+///
+/// 已存在时返回 `AlreadyExists`，新建失败或文件已被改动时返回对应的 `io::Error`。
+pub fn create_empty_at(dir: &Path, path: &Path) -> io::Result<winc_backend::fs::Metadata> {
+    let parents = path.parent() != Some(dir);
+    let metadata =
+        winc_backend::fs::create_new_with_metadata(path, &[], parents).map_err(create_error)?;
+    if !metadata.is_file() || metadata.len != 0 {
+        return Err(io::Error::other(t!("editor-original-changed")));
+    }
+    Ok(metadata)
+}
+
+/// 在工作区 `root` 里的目录 `dir` 中新建文件（内容为 `contents`）或目录 `name`，返回其路径；规则见
+/// [`Workspace::create`]。
+///
+/// 只访问磁盘、不改文件树，可以在后台线程上调用；完成后把路径交给 [`Workspace::created`]。
+///
+/// # Errors
+///
+/// 同 [`Workspace::create`]。
+pub fn create_at(
+    root: &Path,
+    dir: &Path,
+    name: &str,
+    kind: EntryKind,
+    contents: &[u8],
+) -> io::Result<PathBuf> {
+    use winc_backend::fs;
+
+    let path = entry_path(root, dir, name)?;
+    let remote = winc_backend::is_remote(&path);
+    if let Some(parent) = path.parent().filter(|&p| p != dir || !remote) {
+        if remote && kind == EntryKind::File {
+            fs::create_new_with_metadata(&path, contents, true).map_err(create_error)?;
+            return Ok(path);
+        }
+        fs::create_dir_all(parent)?;
+    }
+    match kind {
+        EntryKind::Dir => fs::create_dir(&path),
+        EntryKind::File => fs::create_new(&path, contents),
+    }
+    .map_err(create_error)?;
     Ok(path)
 }
 
@@ -968,18 +1047,17 @@ pub fn rename_at(root: &Path, path: &Path, name: &str) -> io::Result<PathBuf> {
         return Ok(target);
     }
 
-    let case_only = occupied(&target) && same_entry(path, &target);
-    if occupied(&target) && !case_only {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            t!("workspace-tree-name-taken"),
-        ));
-    }
-
-    if case_only {
-        rename_case(path, &target)?;
-    } else {
-        winc_backend::fs::rename(path, &target)?;
+    // 只有确认目标不存在才直接改名，不能把连接错误等当成名字可用。
+    match winc_backend::fs::symlink_metadata(&target) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => winc_backend::fs::rename(path, &target)?,
+        Err(e) => return Err(e),
+        Ok(_) if same_entry(path, &target) => rename_case(path, &target)?,
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                t!("workspace-tree-name-taken"),
+            ));
+        }
     }
     Ok(target)
 }

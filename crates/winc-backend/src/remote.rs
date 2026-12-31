@@ -87,8 +87,8 @@ struct Waiting {
 }
 
 impl Link {
-    /// 登记一个新请求并写出，返回请求号和接收其应答的一端。
-    fn send(&self, kind: u8, payload: &[u8]) -> io::Result<(u32, mpsc::Receiver<Frame>)> {
+    /// 登记一个新请求，返回请求号和接收其应答的一端。
+    fn start(&self) -> io::Result<(u32, mpsc::Receiver<Frame>)> {
         let (sender, receiver) = mpsc::channel();
         let id = {
             let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
@@ -105,6 +105,12 @@ impl Link {
             id
         };
         self.sent.fetch_add(1, Ordering::Relaxed);
+        Ok((id, receiver))
+    }
+
+    /// 登记一个新请求并写出。
+    fn send(&self, kind: u8, payload: &[u8]) -> io::Result<(u32, mpsc::Receiver<Frame>)> {
+        let (id, receiver) = self.start()?;
         // 放不进一帧的载荷：前面的部分先作为若干 `PART` 发出，对端接在一起。各段之间可以
         // 穿插其他请求的帧。
         let mut rest = payload;
@@ -127,15 +133,30 @@ impl Link {
 
     /// 写出一帧；连接已中断时返回 [`io::ErrorKind::BrokenPipe`]。
     fn write(&self, kind: u8, id: u32, payload: &[u8]) -> io::Result<()> {
+        self.emit(|out| wire::write_frame(out, kind, id, payload))
+    }
+
+    /// 一起发出若干帧。传输中断时丢弃缓冲区，不在下一次写入或析构时重发。
+    fn emit(&self, frames: impl FnOnce(&mut dyn Write) -> io::Result<()>) -> io::Result<()> {
         if self.closed() {
             return Err(unavailable(Unavailable::Lost));
         }
         let mut output = self.output.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(output) = output.as_mut() else {
+        let Some(out) = output.as_mut() else {
             return Err(unavailable(Unavailable::Lost));
         };
-        wire::write_frame(output, kind, id, payload)?;
-        output.flush()
+        if let Err(error) = frames(out).and_then(|()| out.flush()) {
+            // 载荷过大：帧头也没写出，连接仍可用。
+            if error.kind() == io::ErrorKind::InvalidInput && out.buffer().is_empty() {
+                return Err(error);
+            }
+            if let Some(out) = output.take() {
+                drop(out.into_parts());
+            }
+            self.close();
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, error));
+        }
+        Ok(())
     }
 
     /// 在后台线程上通知对端取消请求 `id`，调用方不等待：写入一端可能正被停滞的网络占着，
@@ -369,7 +390,8 @@ impl Connection {
         child: Option<Child>,
     ) -> Self {
         let link = Arc::new(Link {
-            output: Mutex::new(Some(BufWriter::new(Box::new(output)))),
+            // Connector 每写一段都要等应答；让帧头和正文一起放进一段（64 KiB）。
+            output: Mutex::new(Some(BufWriter::with_capacity(64 << 10, Box::new(output)))),
             waiting: Mutex::default(),
             child: Mutex::new(child),
             shutting: AtomicBool::new(false),
@@ -683,25 +705,44 @@ const UPLOAD_CHUNK: usize = 256 << 10;
 struct Upload<'a> {
     link: &'a Link,
     id: u32,
+    begin: Option<&'a [u8]>,
     pending: Vec<u8>,
+}
+
+impl Upload<'_> {
+    /// 首段带上开始帧，末段带上结束帧：小文件只写一次连接，放弃时不再发余下的数据。
+    fn send(&mut self, commit: Option<bool>) -> io::Result<()> {
+        self.link.emit(|out| {
+            if let Some(begin) = self.begin.take() {
+                wire::write_frame(out, kind::SAVE_BEGIN, self.id, begin)?;
+            }
+            if !self.pending.is_empty() && commit != Some(false) {
+                wire::write_frame(out, kind::SAVE_DATA, self.id, &self.pending)?;
+            }
+            if let Some(commit) = commit {
+                wire::write_frame(out, kind::SAVE_END, self.id, &[u8::from(commit)])?;
+            }
+            Ok(())
+        })?;
+        self.pending.clear();
+        Ok(())
+    }
 }
 
 impl Write for Upload<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.pending.extend_from_slice(data);
-        while self.pending.len() >= UPLOAD_CHUNK {
-            let rest = self.pending.split_off(UPLOAD_CHUNK);
-            self.link.write(kind::SAVE_DATA, self.id, &self.pending)?;
-            self.pending = rest;
+        let len = data.len().min(UPLOAD_CHUNK - self.pending.len());
+        self.pending.extend_from_slice(&data[..len]);
+        if self.pending.len() == UPLOAD_CHUNK {
+            self.flush()?;
         }
-        Ok(data.len())
+        Ok(len)
     }
 
     /// 发出尚未攒够一段的内容。
     fn flush(&mut self) -> io::Result<()> {
         if !self.pending.is_empty() {
-            self.link.write(kind::SAVE_DATA, self.id, &self.pending)?;
-            self.pending.clear();
+            self.send(None)?;
         }
         Ok(())
     }

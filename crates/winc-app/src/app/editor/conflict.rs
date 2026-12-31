@@ -86,8 +86,29 @@ impl App {
         let Some(doc) = self.editor.document(id) else {
             return;
         };
+        if let Some(path) = doc.path.clone().filter(|p| winc_backend::is_remote(p)) {
+            let encoding = doc.encoding;
+            let ticket = self.disk.rereads.reencodes.issue(id);
+            let sender = self.disk.rereads.results.0.clone();
+            self.spawn_then(UserEvent::Reread, move || {
+                let result = winc_editor::saved_text(&path, encoding);
+                let _ = sender.send((id, ticket, DiskBack::Compared(path, result)));
+            });
+            return;
+        }
+        self.show_disk_comparison(id, doc.disk_text());
+    }
+
+    pub(in crate::app) fn show_disk_comparison(
+        &mut self,
+        id: DocumentId,
+        disk: Result<String, winc_editor::OpenError>,
+    ) {
+        let Some(doc) = self.editor.document(id) else {
+            return;
+        };
         let name = doc.name().into_owned();
-        let disk = match doc.disk_text() {
+        let disk = match disk {
             Ok(text) => text,
             Err(e) => {
                 let error = e.to_string();

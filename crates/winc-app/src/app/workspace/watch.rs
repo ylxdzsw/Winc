@@ -6,6 +6,8 @@
 //! 收到系统通知后立即唤醒界面，但等待 [`SETTLE`] 之后才处理：切换分支、解压、格式化整个
 //! 项目等操作产生的密集改动合并为一批，只更新一次。
 
+use std::collections::HashSet;
+use std::io::{self, Read};
 use std::sync::{PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
@@ -26,14 +28,41 @@ type ReadBack = (DocumentId, u64, DiskBack);
 
 /// 后台对一个文档完成的一步磁盘检查。
 pub(crate) enum DiskBack {
-    /// 读到的文件元数据（文件不存在或无法访问时为 `None`），交给 `Document::check_disk_with`。
-    Checked(Option<winc_backend::fs::Metadata>),
+    /// 文件元数据及对未确认写入的核对结果，交给 `Document::check_disk_with`。
+    Checked {
+        path: PathBuf,
+        found: io::Result<winc_backend::fs::Metadata>,
+        confirmed: bool,
+    },
     /// 读到的文件内容（末尾追加的部分或整个文件），交给 `Document::apply_reread`。
     Read(DiskRead),
     /// 按用户选择的编码读到的文件内容，交给 `Document::finish_reopen_with_encoding`。
     Reencoded(EncodingRead),
     /// 「使用磁盘版本」读到的内容和比较结果，交给 `Document::finish_take_disk_version`。
     Taken(DiskTaken),
+    /// 冲突卡片中请求比较的远端文件。
+    Compared(PathBuf, Result<String, winc_editor::OpenError>),
+}
+
+/// 保存应答丢失时才读回核对，且只读到预期长度，多出的内容也算不符。读取期间又断线时
+/// 不能当作确认失败，仍等下次检查。绝不以重发保存的方式探测。
+fn verify_write(
+    path: &Path,
+    metadata: &winc_backend::fs::Metadata,
+    sent: &[u8],
+) -> io::Result<bool> {
+    if !metadata.is_file() || metadata.len != sent.len() as u64 {
+        return Ok(false);
+    }
+    let mut opened = winc_backend::fs::open(path, 0)?;
+    let mut bytes = Vec::new();
+    opened
+        .reader()?
+        .take(metadata.len + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes == sent
+        && opened.metadata == *metadata
+        && winc_backend::fs::metadata(path)? == *metadata)
 }
 
 /// 在后台检查、重读被其他程序修改过的文件。
@@ -43,6 +72,8 @@ pub(crate) enum DiskBack {
 /// 判断文件没有变化、存在冲突还是需要读取；需要读取时再交给后台，读好之后核对文档期间没有变化
 /// 才换上。
 pub(crate) struct Rereads {
+    /// 打开、创建或保存期间收到过变化通知，完成之后补查一次。
+    recheck: HashSet<DocumentId>,
     /// 各文档最近一次发出的检查或重读：同一个文件连续被修改时只采用最后一次。
     pub(in crate::app) tickets: Tickets<DocumentId>,
     /// 各文档最近一次由用户发起的读取：「通过编码重新打开」和「使用磁盘版本」。
@@ -57,6 +88,7 @@ pub(crate) struct Rereads {
 impl Default for Rereads {
     fn default() -> Self {
         Self {
+            recheck: HashSet::new(),
             tickets: Tickets::default(),
             reencodes: Tickets::default(),
             results: mpsc::channel(),
@@ -124,6 +156,23 @@ impl Default for TreeScans {
 }
 
 impl App {
+    /// 断线期间保留树和最近的文本，不把访问失败当成删除。
+    pub(super) fn remote_offline(&self) -> bool {
+        self.editor
+            .root()
+            .and_then(winc_backend::locate)
+            .is_some_and(|at| !winc_backend::remote::is_connected(&at.target))
+    }
+
+    /// 监视进程和旧连接一起结束。包括附加目录，并覆盖监视尚未就绪就断线的情况。
+    pub(in crate::app) fn remote_restored(&mut self, folder: &Path) {
+        self.disk.loads.configs = Default::default();
+        self.disk.watcher = None;
+        self.disk.extra_watchers.clear();
+        self.start_watcher(folder.to_owned());
+        self.watch_extra_folders();
+    }
+
     /// 开始监视已打开的目录；目录改变时改为监视新目录。
     ///
     /// 没有事件循环（测试中）时不监视，测试直接把变化传给 [`App::apply_changes`]。
@@ -209,10 +258,11 @@ impl App {
             let watched = |w: &Watcher| w.root() == folder;
             if Some(folder.as_path()) == self.editor.root() {
                 self.disk.watcher = Some(watcher);
-                watching = true;
+                // 远端监视真正就绪时会发 Rescan；刚启动时不再重复读一遍。
+                watching |= !winc_backend::is_remote(&folder);
             } else if extra.contains(&folder) && !self.disk.extra_watchers.iter().any(watched) {
                 self.disk.extra_watchers.push(watcher);
-                watching = true;
+                watching |= !winc_backend::is_remote(&folder);
             }
         }
         if watching {
@@ -290,9 +340,12 @@ impl App {
     /// - 已打开的文档：从磁盘重新读取；有未保存修改的文档提示冲突。
     /// - 全局搜索结果：重新搜索变化涉及的文件。
     pub(in crate::app) fn apply_changes(&mut self, changes: Changes) {
-        if changes.is_empty() {
+        if changes.is_empty() || self.remote_offline() {
             return;
         }
+        self.disk
+            .loads
+            .invalidate((!changes.rescan).then_some(&changes.paths));
 
         if let Some(ws) = &self.editor.workspace {
             let scan = ws.scan((!changes.rescan).then_some(changes.paths.as_slice()));
@@ -319,6 +372,22 @@ impl App {
         self.request_redraw();
     }
 
+    /// 远端打开、创建和保存的应答已经带有文件信息。只有命中旧缓存、需要核实写入结果、
+    /// 期间收到通知或有早于本次读写的检查尚未返回时才再问一次。
+    pub(super) fn validate_after_io(&mut self, id: DocumentId, verify: bool) {
+        let changed = self.disk.rereads.recheck.remove(&id);
+        let Some(path) = self.editor.document(id).and_then(|d| d.path.clone()) else {
+            return;
+        };
+        if verify
+            || changed
+            || self.disk.rereads.tickets.is_waiting(&id)
+            || !winc_backend::is_remote(&path)
+        {
+            self.sync_documents(|p| p == path);
+        }
+    }
+
     /// 把已打开的文档中 `touched` 返回 `true` 的那些与磁盘内容同步。
     ///
     /// 只在后台读取元数据（见 [`Rereads`]），读好后由 [`App::poll_rereads`] 判断：没有未保存修改
@@ -333,10 +402,18 @@ impl App {
             let Some(path) = doc.path.as_deref().filter(|p| touched(p)) else {
                 continue;
             };
-            if !self.disk.saves.running.contains(&doc.id) {
-                let ticket = self.disk.rereads.tickets.issue(doc.id);
-                checks.push((doc.id, ticket, path.to_path_buf()));
+            if self.disk.saves.running.contains(&doc.id)
+                || self.disk.file_work.creating.contains(&doc.id)
+                || self.disk.loads.tickets.is_waiting(&doc.id)
+            {
+                self.disk.rereads.recheck.insert(doc.id);
+                continue;
             }
+            if doc.is_pending() {
+                continue;
+            }
+            let ticket = self.disk.rereads.tickets.issue(doc.id);
+            checks.push((doc.id, ticket, path.to_path_buf(), doc.unconfirmed_bytes()));
         }
         if checks.is_empty() {
             return;
@@ -344,10 +421,28 @@ impl App {
         let sender = self.disk.rereads.results.0.clone();
         self.spawn_then(UserEvent::Reread, move || {
             // 各文档的文件信息一次取回：远端路径由一次请求完成。
-            let paths: Vec<&Path> = checks.iter().map(|(_, _, path)| path.as_path()).collect();
+            let paths: Vec<&Path> = checks
+                .iter()
+                .map(|(_, _, path, _)| path.as_path())
+                .collect();
             let found = winc_backend::fs::metadata_many(&paths);
-            for ((id, ticket, _), metadata) in checks.iter().zip(found) {
-                let _ = sender.send((*id, *ticket, DiskBack::Checked(metadata.ok())));
+            for ((id, ticket, path, sent), mut found) in checks.into_iter().zip(found) {
+                let mut confirmed = false;
+                if let (Ok(metadata), Some(sent)) = (&found, sent) {
+                    match verify_write(&path, metadata, &sent) {
+                        Ok(same) => confirmed = same,
+                        Err(error) => found = Err(error),
+                    }
+                }
+                let _ = sender.send((
+                    id,
+                    ticket,
+                    DiskBack::Checked {
+                        path,
+                        found,
+                        confirmed,
+                    },
+                ));
             }
         });
     }
@@ -500,7 +595,9 @@ impl App {
 
         while let Ok((id, ticket, back)) = self.disk.rereads.results.1.try_recv() {
             let tickets = match back {
-                DiskBack::Reencoded(_) | DiskBack::Taken(_) => &mut self.disk.rereads.reencodes,
+                DiskBack::Reencoded(_) | DiskBack::Taken(_) | DiskBack::Compared(..) => {
+                    &mut self.disk.rereads.reencodes
+                }
                 _ => &mut self.disk.rereads.tickets,
             };
             if !tickets.redeem(&id, ticket) || self.disk.saves.running.contains(&id) {
@@ -510,8 +607,21 @@ impl App {
                 continue;
             };
             let read = match back {
-                DiskBack::Checked(metadata) => {
-                    match doc.check_disk_with(metadata.as_ref()) {
+                DiskBack::Checked {
+                    path,
+                    found,
+                    confirmed,
+                } => {
+                    if doc.path.as_ref() != Some(&path) {
+                        continue;
+                    }
+                    if doc.unconfirmed_bytes().is_some()
+                        && (found.is_ok() || found.as_ref().is_err_and(winc_backend::fs::is_absent))
+                    {
+                        doc.reconcile_save(found.as_ref().ok().copied().filter(|_| confirmed));
+                        report.changed = true;
+                    }
+                    match doc.check_disk_with(found.as_ref().ok()) {
                         DiskSync::Reread(reread) => rereads.push((id, reread)),
                         DiskSync::Done(DiskChange::Reloaded) => {
                             report.reloaded.push(doc.name().into_owned());
@@ -527,6 +637,13 @@ impl App {
                     continue;
                 }
                 DiskBack::Read(read) => read,
+                DiskBack::Compared(path, result) => {
+                    if active == Some(id) && doc.path.as_ref() == Some(&path) && doc.in_conflict() {
+                        self.show_disk_comparison(id, result);
+                        self.request_redraw();
+                    }
+                    continue;
+                }
                 DiskBack::Reencoded(read) => {
                     reencoded.push((id, read));
                     continue;

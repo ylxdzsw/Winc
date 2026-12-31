@@ -198,6 +198,24 @@ enum OpenedContent {
     Text(Result<Loaded, OpenError>),
 }
 
+impl OpenedContent {
+    fn preview(path: &Path, mtime: impl FnOnce() -> Option<Stamp>) -> Option<Self> {
+        if winc_preview::image::is_image(path) {
+            Some(Self::Image(mtime()))
+        } else if winc_preview::table::is_workbook(path) {
+            Some(Self::Workbook(mtime()))
+        } else if winc_preview::docx::is_docx(path) {
+            Some(Self::Docx(mtime()))
+        } else if winc_preview::epub::is_epub(path) {
+            Some(Self::Epub(mtime()))
+        } else if winc_preview::pdf::supported() && winc_preview::pdf::is_pdf(path) {
+            Some(Self::Pdf(mtime()))
+        } else {
+            None
+        }
+    }
+}
+
 /// 后台读到了什么。
 enum Outcome {
     /// 整个重读的内容。
@@ -225,6 +243,17 @@ impl Document {
     /// 文档没有路径或只读、文本含当前编码无法表示的字符、大文件的原文件在打开后被其他程序
     /// 修改，或写入失败时返回 `std::io::Error`。
     pub fn save(&mut self) -> io::Result<()> {
+        // 后台的批量替换等也会直接调用 save；对远端普通文件同样检查原版本。
+        if self.path.as_deref().is_some_and(winc_backend::is_remote)
+            && !self.is_large()
+            && let Some(job) = self.begin_save()?
+        {
+            return self.finish_save(job.run());
+        }
+        self.save_to_path()
+    }
+
+    fn save_to_path(&mut self) -> io::Result<()> {
         let Some(path) = &self.path else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -240,6 +269,7 @@ impl Document {
         let target = winc_config::files::canonicalize(path).unwrap_or_else(|_| path.clone());
         let written = self.write_content(&target)?;
         self.history.mark_saved();
+        self.unconfirmed = None;
         (self.disk_mtime, self.disk_len) = (written.modified, written.len);
         self.conflict = false;
         Ok(())
@@ -297,7 +327,8 @@ impl Document {
             self.editorconfig.clone(),
         );
         self.set_path(path);
-        let result = self.save();
+        // 另存为的目标不是原文件，不能拿原文件的版本判断新目标是否改变。
+        let result = self.save_to_path();
         if result.is_err() {
             (
                 self.path,
@@ -469,6 +500,7 @@ impl Document {
         self.disk_mtime = loaded.mtime;
         self.disk_len = loaded.len;
         self.history.mark_saved();
+        self.unconfirmed = None;
         self.conflict = false;
         Ok(Some(true))
     }
@@ -727,6 +759,59 @@ impl Document {
         self.pending
     }
 
+    /// 新建这种文件时能否直接编辑空文本，而不需要专门的预览器。
+    pub fn opens_as_text(path: &Path) -> bool {
+        OpenedContent::preview(path, || None).is_none()
+    }
+
+    /// 给刚开的空标签启用编辑；远端确认前没有磁盘版本，不能拿它覆盖已有文件。
+    pub fn start_creation(&mut self, config: FileConfig) {
+        debug_assert!(self.pending);
+        self.pending = false;
+        self.readonly = false;
+        self.line_ending = config.end_of_line.unwrap_or(self.line_ending);
+        self.editorconfig = config;
+    }
+
+    /// 只确认新建时的空版本。等待期间的输入、撤销记录和未保存标记原样保留。
+    pub fn confirm_creation(&mut self, metadata: Metadata, config: FileConfig) {
+        (self.disk_mtime, self.disk_len) = (metadata.modified, metadata.len);
+        self.line_ending = config.end_of_line.unwrap_or(self.line_ending);
+        self.editorconfig = config;
+    }
+
+    /// 缓存远端文本的干净版本。只共享文本，不保留已关闭标签的历史和视图状态。
+    pub fn cached_text(&self) -> Option<Opened> {
+        let path = self.path.as_deref()?;
+        if !winc_backend::is_remote(path)
+            || self.disk_mtime.is_none()
+            || self.is_dirty()
+            || self.conflict
+            || self.unconfirmed.is_some()
+            || !self.holds_file_text()
+            || self.chosen.is_some()
+            || !matches!(self.encoding, Encoding::Utf8 | Encoding::Utf8Bom)
+            || !Self::opens_as_text(path)
+        {
+            return None;
+        }
+        let rope = self.text.rope()?;
+        if rope.len_bytes() > 1 << 20 {
+            return None;
+        }
+        Some(Opened {
+            config: self.editorconfig.clone(),
+            content: OpenedContent::Text(Ok(Loaded {
+                text: Content::Rope(rope.clone()),
+                encoding: self.encoding,
+                line_ending: self.line_ending,
+                mtime: self.disk_mtime,
+                len: self.disk_len,
+                origin: None,
+            })),
+        })
+    }
+
     /// 创建尚未读取的文档（见 [`Document::pending`]），读取时把二进制内容也按文本读入，只读。
     pub(crate) fn pending_as_text(id: DocumentId, path: PathBuf) -> Self {
         let mut document = Self::pending(id, path);
@@ -829,7 +914,7 @@ impl Document {
     /// 调用）：图片、xlsx 工作簿、docx 和 PDF 只读修改时间（解码、读取另由界面交给后台），其余按
     /// 文本读；同时读适用的 `.editorconfig`。
     pub fn read_any(path: &Path) -> Opened {
-        Self::read(path, false, None, None)
+        Self::read(path, false, None, None, None)
     }
 
     /// 打开文件 `path` 的十六进制视图（会访问磁盘，在后台线程上调用）。
@@ -848,6 +933,7 @@ impl Document {
         as_text: bool,
         encoding: Option<Encoding>,
         progress: Option<&ReadProgress>,
+        configs: Option<&editorconfig::Cache>,
     ) -> Opened {
         let mtime = || {
             winc_backend::fs::metadata(path)
@@ -855,25 +941,22 @@ impl Document {
                 .and_then(|m| m.modified)
         };
         let content = || {
-            if !as_text && winc_preview::image::is_image(path) {
-                OpenedContent::Image(mtime())
-            } else if !as_text && winc_preview::table::is_workbook(path) {
-                OpenedContent::Workbook(mtime())
-            } else if !as_text && winc_preview::docx::is_docx(path) {
-                OpenedContent::Docx(mtime())
-            } else if !as_text && winc_preview::epub::is_epub(path) {
-                OpenedContent::Epub(mtime())
-            } else if !as_text && winc_preview::pdf::supported() && winc_preview::pdf::is_pdf(path)
-            {
-                OpenedContent::Pdf(mtime())
+            if !as_text && let Some(preview) = OpenedContent::preview(path, mtime) {
+                preview
             } else {
                 let loaded = load_chosen(path, encoding, as_text, Encoding::Utf8, progress);
                 OpenedContent::Text(loaded)
             }
         };
-        // 远端的文件：内容和 `.editorconfig` 各要一次往返，互不依赖，同时进行。
+        // 远端的文件：同一目录里的文件通常已有规则，只取内容。
         let remote = winc_backend::is_remote(path);
-        let lookup = || editorconfig::lookup(path);
+        if remote && let Some(config) = configs.and_then(|c| c.cached(path)) {
+            return Opened {
+                config,
+                content: content(),
+            };
+        }
+        let lookup = || configs.map_or_else(|| editorconfig::lookup(path), |c| c.lookup(path));
         let (config, content) = crate::background::both(remote, lookup, content);
         Opened { config, content }
     }
@@ -926,6 +1009,7 @@ impl Document {
 
     /// 换上读好的内容 `loaded`：按编码决定是否只读，更新编码、换行风格、修改时间和缩进检测。
     pub(super) fn set_content(&mut self, loaded: Loaded) {
+        self.unconfirmed = None;
         let overlong = matches!(&loaded.text, Content::Large(large) if large.has_overlong_lines());
         self.readonly = matches!(loaded.encoding, Encoding::Lossy | Encoding::Binary) || overlong;
         // 正在预览时与进入预览时一样（见 `Document::set_preview_mode`）：Markdown 的预览可以直接
@@ -1261,23 +1345,37 @@ pub(super) fn write_atomic(
     in_memory: bool,
     write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
 ) -> io::Result<Metadata> {
+    save_atomic(path, bom, in_memory, None, write).map_err(save_error)
+}
+
+fn save_atomic(
+    path: &Path,
+    bom: bool,
+    in_memory: bool,
+    expected: Option<(Option<Stamp>, u64)>,
+    write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> Result<Metadata, SaveError> {
     let in_distro = crate::wsl::locate_here(path).is_some();
     let keep_identity = |target: &Path, temp: &Path| crate::wsl::keep_identity(target, temp);
     let options = SaveOptions {
+        expected,
         bom,
         in_memory,
         prefer_in_place: in_distro,
         before_replace: in_distro.then_some(&keep_identity),
     };
-    match winc_backend::fs::save(path, &options, write) {
-        Ok(written) => Ok(written),
-        Err(SaveError::ReadOnly) => Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            t!("editor-file-read-only"),
-        )),
-        Err(SaveError::IdentityWouldChange) => Err(io::Error::other(t!("editor-large-identity"))),
-        Err(SaveError::TemporaryFile) => Err(io::Error::other(t!("editor-temp-file-failed"))),
-        Err(SaveError::Io(error)) => Err(error),
+    winc_backend::fs::save(path, &options, write)
+}
+
+fn save_error(error: SaveError) -> io::Error {
+    match error {
+        SaveError::Changed(_) => io::Error::other(t!("editor-original-changed")),
+        SaveError::ReadOnly => {
+            io::Error::new(io::ErrorKind::PermissionDenied, t!("editor-file-read-only"))
+        }
+        SaveError::IdentityWouldChange => io::Error::other(t!("editor-large-identity")),
+        SaveError::TemporaryFile => io::Error::other(t!("editor-temp-file-failed")),
+        SaveError::Io(error) => error,
     }
 }
 
@@ -1293,8 +1391,19 @@ fn write_rope(
     encoding: Encoding,
     origin: Option<&charset::EscapeOrigin>,
 ) -> io::Result<Metadata> {
+    save_rope(target, rope, encoding, origin, None).map_err(save_error)
+}
+
+fn save_rope(
+    target: &Path,
+    rope: &Rope,
+    encoding: Encoding,
+    origin: Option<&charset::EscapeOrigin>,
+    expected: Option<(Option<Stamp>, u64)>,
+) -> Result<Metadata, SaveError> {
     if matches!(encoding, Encoding::Utf8 | Encoding::Utf8Bom) {
-        return write_atomic(target, encoding == Encoding::Utf8Bom, true, |out| {
+        let bom = encoding == Encoding::Utf8Bom;
+        return save_atomic(target, bom, true, expected, |out| {
             rope.chunks()
                 .try_for_each(|chunk| out.write_all(chunk.as_bytes()))
         });
@@ -1308,5 +1417,5 @@ fn write_rope(
         );
         io::Error::other(message)
     })?;
-    write_atomic(target, false, true, |out| out.write_all(&bytes))
+    save_atomic(target, false, true, expected, |out| out.write_all(&bytes))
 }

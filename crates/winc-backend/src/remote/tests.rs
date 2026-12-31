@@ -3,6 +3,45 @@
 use super::*;
 
 #[test]
+fn a_small_save_is_one_write_and_is_not_replayed_on_disconnect() {
+    // 对端可能已经收到了整次保存，但传输层未能确认写入。
+    struct Lost(mpsc::Sender<Vec<u8>>);
+    impl Write for Lost {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            self.0.send(data.to_vec()).unwrap();
+            Err(io::ErrorKind::ConnectionReset.into())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let (input, _peer) = io::pipe().unwrap();
+    let (out, writes) = mpsc::channel();
+    let connection = Connection::attach(input, Lost(out), None);
+    let options = crate::fs::SaveOptions {
+        expected: Some((None, 0)),
+        in_memory: true,
+        ..Default::default()
+    };
+    let error = connection
+        .save(b"/note.txt", &options, |out| {
+            out.write_all(&vec![1; 60 << 10])
+        })
+        .unwrap_err();
+    assert!(matches!(error, SaveError::Io(e) if e.kind() == io::ErrorKind::BrokenPipe));
+    drop(connection);
+    let message = writes.try_recv().unwrap();
+    assert!(message.len() <= 64 << 10);
+    let mut frames = message.as_slice();
+    for kind in [kind::SAVE_BEGIN, kind::SAVE_DATA, kind::SAVE_END] {
+        assert_eq!(wire::read_frame(&mut frames).unwrap().unwrap().kind, kind);
+    }
+    assert!(frames.is_empty() && writes.try_recv().is_err());
+}
+
+#[test]
 fn unknown_targets_are_not_connected_and_blocking_can_be_forbidden() {
     let target = Target::connector("no-such-connection").unwrap();
     let error = connection(&target).err().unwrap();

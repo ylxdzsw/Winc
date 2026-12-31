@@ -5,7 +5,9 @@
 //! 内写在后面的小节优先。
 
 use std::ops::Range;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use winc_core::indent::Indent;
@@ -142,6 +144,53 @@ impl FileConfig {
 /// 从 `path` 所在目录起逐级向上读取 `.editorconfig`，遇到 `root = true` 为止。无法读取的
 /// `.editorconfig` 视为不存在，格式有误的行或小节被忽略。
 pub fn lookup(path: &Path) -> FileConfig {
+    rules(path).0.apply(path)
+}
+
+/// 一个窗口内最近访问的远端目录。缓存规则而非最终设置：同一目录里的不同文件匹配不同小节。
+/// 监视通知、重连时整份换掉，旧任务只会写入旧缓存。工作区以外的上级目录没有监视，故也限时。
+#[derive(Clone, Default)]
+pub struct Cache(Arc<Mutex<Option<Directory>>>);
+
+struct Directory {
+    path: PathBuf,
+    since: Instant,
+    rules: Rules,
+}
+
+impl Cache {
+    /// 仅读取缓存，可在界面线程上使用。
+    pub fn cached(&self, path: &Path) -> Option<FileConfig> {
+        let last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let dir = last.as_ref()?;
+        (path.parent()? == dir.path && dir.since.elapsed() < Duration::from_secs(30))
+            .then(|| dir.rules.apply(path))
+    }
+
+    /// 没有缓存时在后台读取；不持锁等待网络，也不缓存断线时取得的不完整结果。
+    pub fn lookup(&self, path: &Path) -> FileConfig {
+        if !winc_backend::is_remote(path) {
+            return lookup(path);
+        }
+        if let Some(config) = self.cached(path) {
+            return config;
+        }
+        let (rules, complete) = rules(path);
+        let config = rules.apply(path);
+        if complete && let Some(parent) = path.parent() {
+            *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(Directory {
+                path: parent.to_owned(),
+                since: Instant::now(),
+                rules,
+            });
+        }
+        config
+    }
+}
+
+struct Rules(Vec<(PathBuf, Parsed)>);
+
+fn rules(path: &Path) -> (Rules, bool) {
     // 远端的文件只在那台主机的根目录以内查找。各级目录中有没有 `.editorconfig` 一次查完，
     // 只读取存在的：远端通常只需一两次往返，而不是每级目录一次。
     let remote = winc_backend::is_remote(path);
@@ -152,35 +201,44 @@ pub fn lookup(path: &Path) -> FileConfig {
         dirs.iter().map(|dir| dir.join(".editorconfig")).collect();
     let present = winc_backend::fs::metadata_many(&candidates);
     let mut files = Vec::new();
+    let mut complete = true;
     for ((dir, file), present) in dirs.into_iter().zip(&candidates).zip(present) {
-        if present.is_err() {
+        if let Err(e) = present {
+            complete &= winc_backend::fs::is_absent(&e);
             continue;
         }
         let Ok(text) = winc_backend::fs::read_to_string(file) else {
+            complete = false;
             continue;
         };
         let parsed = parse(&text);
         let root = parsed.root;
-        files.push((dir, parsed));
+        files.push((dir.to_owned(), parsed));
         if root {
             break;
         }
     }
 
-    let mut config = FileConfig::default();
-    for (dir, file) in files.iter().rev() {
-        let Some(relative) = relative_path(path, dir) else {
-            continue;
-        };
-        for section in &file.sections {
-            if section.matches(&relative) {
-                for (key, value) in &section.pairs {
-                    config.set(key, value);
+    (Rules(files), complete)
+}
+
+impl Rules {
+    fn apply(&self, path: &Path) -> FileConfig {
+        let mut config = FileConfig::default();
+        for (dir, file) in self.0.iter().rev() {
+            let Some(relative) = relative_path(path, dir) else {
+                continue;
+            };
+            for section in &file.sections {
+                if section.matches(&relative) {
+                    for (key, value) in &section.pairs {
+                        config.set(key, value);
+                    }
                 }
             }
         }
+        config
     }
-    config
 }
 
 /// 返回 `path` 相对 `dir` 的路径，以 `/` 分隔。

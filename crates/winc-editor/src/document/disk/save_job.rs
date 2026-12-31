@@ -4,8 +4,8 @@
 //! 片段表写出并替换原文件，界面线程上可以继续编辑。写完时期间没有再改就改为引用刚写好的文件；
 //! 期间又改过则继续引用原文件（已被改名替换，打开着的文件句柄仍指向原来的内容）。
 //!
-//! 远端主机上的普通文档：发起时复制文本（与文档共用，不复制内容），后台先确认远端的文件自上次
-//! 读写后没有被其他程序修改，再写出。界面线程上不能等待远端的应答，这项检查因此放在这里。
+//! 远端主机上的普通文档：发起时复制文本（与文档共用，不复制内容），连同上次读写时的修改时间和
+//! 大小一起送到远端。服务进程在写入前检查，文件有变化时不写，返回当前文件信息。
 
 use super::*;
 
@@ -47,6 +47,7 @@ pub struct Saved {
     result: io::Result<Written>,
     /// 文件已被其他程序修改而没有写入时，文件当前的修改时间和大小。
     changed: Option<(Option<Stamp>, u64)>,
+    unconfirmed: Option<Arc<[u8]>>,
 }
 
 /// 交给另一个进程写出的保存（以管理员身份写入），由 [`Document::begin_handed_save`] 创建：内容已
@@ -81,6 +82,7 @@ impl HandedSave {
             revision: self.revision,
             result,
             changed: None,
+            unconfirmed: None,
         }
     }
 }
@@ -115,21 +117,41 @@ impl SaveJob {
                 encoding,
                 known,
                 origin,
-            } => {
-                let found = winc_backend::fs::metadata(&self.target).ok();
-                let found = found.map(|metadata| (metadata.modified, metadata.len));
-                if found.is_some_and(|found| found != *known) {
-                    changed = found;
-                    Err(io::Error::other(t!("editor-original-changed")))
-                } else {
-                    let origin = origin.as_deref();
-                    write_rope(&self.target, rope, *encoding, origin).map(|written| Written {
-                        fresh: None,
-                        mtime: written.modified,
-                        len: written.len,
-                    })
+            } => save_rope(
+                &self.target,
+                rope,
+                *encoding,
+                origin.as_deref(),
+                Some(*known),
+            )
+            .map(|written| Written {
+                fresh: None,
+                mtime: written.modified,
+                len: written.len,
+            })
+            .map_err(|error| {
+                if let SaveError::Changed(current) = &error {
+                    changed = Some((current.modified, current.len));
                 }
-            }
+                save_error(error)
+            }),
+        };
+        // 仅在保存的应答丢失时付出额外编码开销。不能用界面线程上较新的文本推断当时写了什么。
+        let unconfirmed = if result
+            .as_ref()
+            .is_err_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+            && let Snapshot::Rope {
+                rope,
+                encoding,
+                origin,
+                ..
+            } = self.text
+        {
+            charset::encode_with(&rope.to_string(), encoding, origin.as_deref())
+                .ok()
+                .map(Arc::from)
+        } else {
+            None
         };
         Saved {
             path: self.path,
@@ -137,6 +159,7 @@ impl SaveJob {
             revision: self.revision,
             result,
             changed,
+            unconfirmed,
         }
     }
 }
@@ -160,6 +183,9 @@ impl Document {
         };
         if let Some(reason) = self.unwritable_reason() {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, reason));
+        }
+        if winc_backend::is_remote(path) && (self.conflict || self.unconfirmed.is_some()) {
+            return Err(io::Error::other(t!("editor-original-changed")));
         }
         let text = match &self.text {
             Content::Rope(_) if !winc_backend::is_remote(path) => return Ok(None),
@@ -221,6 +247,11 @@ impl Document {
     /// 写入失败时返回 `std::io::Error`，文档不变。保存期间文档的路径改变（重命名、移动）时同样
     /// 返回错误且文档不变：写入的是原来的路径，新路径上的文件没有保存。
     pub fn finish_save(&mut self, saved: Saved) -> io::Result<()> {
+        if self.path.as_ref() == Some(&saved.path)
+            && let Some(bytes) = saved.unconfirmed
+        {
+            self.unconfirmed = Some((saved.version, bytes));
+        }
         // 文件已被其他程序修改：记下它当前的状态并标记冲突，由用户决定保留哪一边。
         if let Some(found) = saved.changed
             && self.path.as_deref() == Some(saved.path.as_path())
@@ -243,7 +274,25 @@ impl Document {
         }
         self.disk_mtime = written.mtime;
         self.disk_len = written.len;
+        self.unconfirmed = None;
         self.conflict = false;
         Ok(())
+    }
+
+    /// 上次远端保存未收到应答时，只读核对文件，不重放这次写入。
+    pub fn unconfirmed_bytes(&self) -> Option<Arc<[u8]>> {
+        self.unconfirmed
+            .as_ref()
+            .map(|(_, bytes)| Arc::clone(bytes))
+    }
+
+    /// 仅在磁盘内容与发出的一致时确认那一版。等待期间后续的编辑仍是未保存的。
+    pub fn reconcile_save(&mut self, confirmed: Option<Metadata>) {
+        if let Some((version, _)) = self.unconfirmed.take()
+            && let Some(metadata) = confirmed
+        {
+            self.history.mark_saved_version(version);
+            (self.disk_mtime, self.disk_len) = (metadata.modified, metadata.len);
+        }
     }
 }

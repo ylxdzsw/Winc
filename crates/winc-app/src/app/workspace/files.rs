@@ -16,6 +16,14 @@ use crate::system;
 /// 「停止输入后」自动保存时，最后一次修改之后等待的时间。
 const AUTO_SAVE_DELAY: Duration = Duration::from_secs(1);
 
+#[derive(PartialEq, Eq)]
+enum OpenMode {
+    Normal,
+    Preview,
+    OrNew,
+    Creating,
+}
+
 /// 自动保存的时机（见 [`App::auto_save_tick`]）。
 #[derive(Debug, Default)]
 pub(crate) struct AutoSaveWatch {
@@ -184,13 +192,21 @@ impl App {
     /// 不把它所在的目录当作项目打开（那可能是「下载」或主目录）。目录见 [`Self::open_folder`]。
     /// 文件在预览标签中时，该标签成为普通标签。
     pub(in crate::app) fn open_path(&mut self, path: &Path) {
-        self.open_file(path, false, false);
+        self.open_file(path, OpenMode::Normal);
     }
 
     /// 打开命令行给出的文件或目录 `path`，同 [`Self::open_path`]；文件不存在时打开对应该路径的
     /// 新文件，保存时才写入磁盘（见 [`winc_editor::Editor::open_tab_or_new`]）。
     pub(in crate::app) fn open_path_or_new(&mut self, path: &Path) {
-        self.open_file(path, false, true);
+        self.open_file(path, OpenMode::OrNew);
+    }
+
+    /// 新建远端文件时立即打开可编辑的空标签。不替换已有标签（包括未保存的同名文件）。
+    pub(super) fn open_creating(&mut self, path: &Path) -> Option<DocumentId> {
+        if !winc_editor::Document::opens_as_text(path) || self.known_folder(path).is_some() {
+            return None;
+        }
+        self.open_file(path, OpenMode::Creating)
     }
 
     /// 从窗口外打开了文件 `path`（命令行、文件管理器、程序坞、拖入、「打开」面板）：记入最近
@@ -207,7 +223,7 @@ impl App {
     ///
     /// 文件已打开时切换到其标签；否则替换现有的预览标签，没有预览标签时新建一个。
     pub(in crate::app) fn preview_path(&mut self, path: &Path) {
-        self.open_file(path, true, false);
+        self.open_file(path, OpenMode::Preview);
     }
 
     /// 设置中是否启用了预览标签（`tree.previewOnClick`）。
@@ -305,12 +321,11 @@ impl App {
         self.known_folder(path).is_some() || numbered && inside()
     }
 
-    /// 打开文件或目录 `path`；`preview` 为真时在预览标签中打开文件（见 [`Self::preview_path`]），
-    /// `new` 为真时文件不存在则打开新文件（见 [`Self::open_path_or_new`]）。
-    fn open_file(&mut self, path: &Path, preview: bool, new: bool) {
-        if self.is_folder(path) {
+    /// 打开文件或目录 `path`。新建时路径是已经校验过的文件名，不打开同名目录。
+    fn open_file(&mut self, path: &Path, mode: OpenMode) -> Option<DocumentId> {
+        if mode != OpenMode::Creating && self.is_folder(path) {
             self.open_folder(path);
-            return;
+            return None;
         }
 
         let replace = self.preview_index();
@@ -320,16 +335,21 @@ impl App {
         let startup = self.startup_file_index();
         self.auto_save_active();
         let count = self.editor.tab_count();
-        let index = match new {
-            true => self.editor.open_tab_or_new(path),
-            false => self.editor.open_tab(path),
+        let index = match mode {
+            OpenMode::OrNew => self.editor.open_tab_or_new(path),
+            _ => self.editor.open_tab(path),
         };
         let id = self.editor.documents[index].id;
+        if mode == OpenMode::Creating {
+            let config = self.disk.loads.configs.cached(path).unwrap_or_default();
+            self.editor.documents[index].start_creation(config);
+            self.disk.file_work.creating.insert(id);
+        }
         let added = self.editor.tab_count() > count;
         if let Some(old) = startup.filter(|_| added) {
             self.replace_preview_tab(old, index);
         }
-        if !preview {
+        if mode != OpenMode::Preview {
             // 以其他方式打开预览标签中的文件时，该标签成为普通标签。
             if self.preview_tab == Some(id) {
                 self.preview_tab = None;
@@ -344,13 +364,18 @@ impl App {
 
         self.make_room_for_editor();
         self.focus = Focus::Editor;
-        self.note_recent_file();
+        if mode != OpenMode::Creating {
+            self.note_recent_file();
+        }
         self.relayout();
-        self.auto_reveal_active();
+        if mode != OpenMode::Creating {
+            self.auto_reveal_active();
+        }
         self.announce_readonly();
         self.ensure_caret_visible();
         self.reset_blink();
         self.request_redraw();
+        Some(id)
     }
 
     /// 用新打开的第 `new` 个标签替换预览标签或启动时新建的文件（第 `old` 个）：新标签移到
@@ -909,6 +934,12 @@ impl App {
             let Some(doc) = self.editor.document(id) else {
                 continue;
             };
+            if let Some(location) = doc.path.as_deref().and_then(winc_backend::locate)
+                && (!winc_backend::remote::is_connected(&location.target)
+                    || doc.unconfirmed_bytes().is_some())
+            {
+                continue;
+            }
             let candidate =
                 doc.is_dirty() && doc.title.is_none() && doc.unwritable_reason().is_none();
             // 文件已从磁盘上删除：不自动写回，改为提示一次重新创建的方法；文件恢复后被再次删除时
@@ -960,6 +991,11 @@ impl App {
         quiet: bool,
         background: bool,
     ) -> bool {
+        // 创建尚未确认时，一律不能绕过独占创建写回目标（尤其是关闭、提交前的同步保存）。
+        if self.disk.file_work.creating.contains(&id) && (!background || to.is_some()) {
+            self.flash(t!("workspace-tree-creating"));
+            return false;
+        }
         // 后台还在存上一次：需要在后台再存的，等这次存完再存一次；需要马上存的，先等这次保存完成，
         // 两次写入不会先后颠倒。
         if self.saving(id) {
@@ -968,6 +1004,20 @@ impl App {
                 return true;
             }
             self.wait_for_save(id);
+            if self.saving(id) {
+                return false;
+            }
+        }
+        if to.is_none()
+            && let Some(doc) = self.editor.document(id)
+            && doc.unconfirmed_bytes().is_some()
+        {
+            let name = doc.name().into_owned();
+            self.flash(t!("workspace-save-uncertain", name = name));
+            if !self.disk.rereads.tickets.is_waiting(&id) {
+                self.validate_after_io(id, true);
+            }
+            return false;
         }
         // 另存为到已在其他标签中打开的文件时，两个标签对应同一个文件，但内容各自独立，
         // 先保存哪一个都会覆盖另一个的内容。因此对方有未保存的修改时不保存；对方没有修改时
@@ -1012,7 +1062,6 @@ impl App {
         let Some(doc) = self.editor.document_mut(id) else {
             return false;
         };
-        doc.tidy_for_save(to.as_deref(), quiet);
         // 远端主机上的文档总是由后台线程写出：界面线程不发出远端的请求。必须等写完的保存在此
         // 等待后台完成。
         let remote = doc.path.as_deref().is_some_and(winc_backend::is_remote);
@@ -1032,6 +1081,7 @@ impl App {
         let Some(doc) = self.editor.document_mut(id) else {
             return false;
         };
+        doc.tidy_for_save(to.as_deref(), quiet);
         if (background || remote) && to.is_none() {
             match doc.begin_save() {
                 Ok(Some(job)) => {
@@ -1430,6 +1480,9 @@ impl App {
     /// `⌘P` 的文件表在下次使用时于后台重新遍历。
     pub(in crate::app) fn check_disk(&mut self) {
         self.check_remote();
+        if self.remote_offline() {
+            return;
+        }
         self.sync_documents(|_| true);
         self.git_discover();
         self.restart_exited_watcher();

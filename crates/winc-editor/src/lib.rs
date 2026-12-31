@@ -60,8 +60,8 @@ pub use workspace::prompt::{
 };
 pub use workspace::tree::{
     DirEntry, DirFetch, DirFetched, DirListing, DirScan, EXPAND_DIRS, Entry, EntryKind, Expansion,
-    FolderLinks, Workspace, copy_entry, create_at, list_dir, move_at, natural_cmp, rename_at,
-    segment_name,
+    FolderLinks, Workspace, copy_entry, create_at, create_empty_at, entry_path, list_dir, move_at,
+    natural_cmp, rename_at, segment_name,
 };
 pub use workspace::watch::{Changes, Watcher};
 
@@ -866,16 +866,33 @@ impl LoadJob {
 
     /// 读取文件；耗时与文件大小成正比，在后台线程上调用。
     pub fn run(self) -> LoadedFile {
+        self.run_with_configs(None)
+    }
+
+    /// 普通打开才可复用文本缓存。重新选择编码、强制按文本或十六进制读取都要访问磁盘。
+    pub fn cache_path(&self) -> Option<&Path> {
+        (!self.hex && !self.as_text && self.encoding.is_none() && !self.new).then_some(&self.path)
+    }
+
+    /// 同 [`Self::run`]，可复用同目录下其他远端文件读到的配置。
+    pub fn run_with_configs(self, configs: Option<&editorconfig::Cache>) -> LoadedFile {
+        let opened = match self.hex {
+            true => Document::read_hex(&self.path),
+            false => Document::read(
+                &self.path,
+                self.as_text,
+                self.encoding,
+                Some(&self.progress),
+                configs,
+            ),
+        };
+        self.with_opened(opened)
+    }
+
+    /// 用缓存的文本代替后台读取，仍按通常的方式换入标签。
+    pub fn with_opened(self, opened: Opened) -> LoadedFile {
         LoadedFile {
-            opened: match self.hex {
-                true => Document::read_hex(&self.path),
-                false => Document::read(
-                    &self.path,
-                    self.as_text,
-                    self.encoding,
-                    Some(&self.progress),
-                ),
-            },
+            opened,
             id: self.id,
             path: self.path,
             encoding: self.encoding,

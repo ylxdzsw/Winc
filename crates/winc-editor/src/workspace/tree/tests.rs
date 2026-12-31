@@ -5,6 +5,79 @@ use std::fs;
 
 use super::*;
 
+#[cfg(unix)]
+#[test]
+fn remote_create_is_exclusive_and_returns_metadata_in_one_request() {
+    use std::os::unix::ffi::OsStrExt;
+    use winc_backend::remote;
+
+    let local = crate::test_util::scratch("ws-create");
+    let target = crate::test_util::loopback("ws-create");
+    let root = winc_backend::virtual_path(&target, local.as_os_str().as_bytes());
+    for name in ["note.txt", "src/lib/mod.rs"] {
+        let before = remote::requests(&target);
+        let path = entry_path(&root, &root, name).unwrap();
+        assert_eq!(remote::requests(&target), before);
+        let metadata = create_empty_at(&root, &path).unwrap();
+        assert_eq!(remote::requests(&target) - before, 1);
+        assert_eq!(
+            metadata,
+            winc_backend::fs::metadata(local.join(name)).unwrap()
+        );
+
+        // 同名空文件的文件信息也符合预期，但不属于本次新建。
+        let error = create_empty_at(&root, &path).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(error.to_string(), t!("workspace-tree-name-taken"));
+        assert_eq!(remote::requests(&target) - before, 2);
+    }
+    let name = "paste/new.txt";
+    let before = remote::requests(&target);
+    create_at(&root, &root, name, EntryKind::File, b"old").unwrap();
+    assert_eq!(remote::requests(&target) - before, 1);
+    assert!(create_at(&root, &root, name, EntryKind::File, b"new").is_err());
+    assert_eq!(fs::read(local.join(name)).unwrap(), b"old");
+    remote::disconnect(&target);
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_creation_refreshes_only_the_branch_that_splits_a_merged_row() {
+    use std::os::unix::ffi::OsStrExt;
+    use winc_backend::remote;
+
+    let local = crate::test_util::scratch("ws-created");
+    fs::create_dir_all(local.join("src/main/java")).unwrap();
+    let target = crate::test_util::loopback("ws-created");
+    let root = winc_backend::virtual_path(&target, local.as_os_str().as_bytes());
+    std::thread::spawn(move || {
+        let mut ws = Workspace::open(&root).unwrap();
+        ws.toggle(0);
+        assert_eq!(labels(&ws)[0].0, "src/main/java");
+        let dir = root.join("src/main");
+        let path = entry_path(&root, &dir, "new/sub/a.rs").unwrap();
+        create_empty_at(&dir, &path).unwrap();
+
+        remote::forbid_blocking();
+        let before = remote::requests(&target);
+        ws.created(&path);
+        assert_eq!(remote::requests(&target), before);
+        let scan = ws.take_missing().unwrap();
+        assert_eq!(
+            scan.dirs(),
+            [dir.clone(), dir.join("new"), dir.join("new/sub")]
+        );
+        ws.apply_scan(remote::allow_blocking(|| scan.run()));
+        assert_eq!(ws.current_path(), Some(path.as_path()));
+        assert_eq!(labels(&ws)[0].0, "src/main");
+        assert_eq!(labels(&ws)[2].0, "new/sub");
+        assert!(ws.take_missing().is_none());
+        remote::disconnect(&target);
+    })
+    .join()
+    .unwrap();
+}
+
 #[test]
 fn outside_changes_reread_only_the_folders_they_touch() {
     let root = crate::test_util::scratch("ws-outside");

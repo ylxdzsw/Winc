@@ -16,7 +16,7 @@ use crate::fs::{Kind, Metadata, Stamp, Unix};
 /// 不一致说明远端的程序不是这一版安装包上传的。
 ///
 /// 只在已发布的版本之后帧的格式或含义有变化时加一，与本程序的版本号无关。
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 /// 输出按需发送的命令尚未被读走的标准输出的上限（字节，2 MiB）。
 ///
 /// 对端发出该字节数之后等本机读走再发（[`kind::CREDIT`]），未读的输出不会在本机越积越多。取值
@@ -72,13 +72,14 @@ pub(crate) mod kind {
     pub(crate) const COPY_SYMLINK: u8 = 14;
     /// 删除文件：载荷是路径，应答为空。
     pub(crate) const REMOVE_FILE: u8 = 15;
-    /// 开始一次保存：载荷是路径、是否写入字节序标记（`u8`）、内容是否全部在内存中（`u8`）。
+    /// 开始一次保存：载荷是路径、是否写入字节序标记、内容是否全部在内存中、是否检查版本
+    /// （各 `u8`）；要检查时其后是上次读写时的大小和修改时间。
     /// 没有应答，其后是同一请求号的若干 [`SAVE_DATA`] 和一个 [`SAVE_END`]。
     pub(crate) const SAVE_BEGIN: u8 = 16;
     /// 保存的一段内容：载荷是数据。没有应答。
     pub(crate) const SAVE_DATA: u8 = 17;
     /// 结束一次保存：载荷是是否写入（`u8`，为 0 时丢弃已收到的内容）。应答是结果（`u8`，见
-    /// [`SAVED`] 等）；为 [`SAVED`] 时其后是写入后的文件信息。
+    /// [`SAVED`] 等）；为 [`SAVED`] 或 [`SAVE_CHANGED`] 时其后是当前文件信息。
     pub(crate) const SAVE_END: u8 = 18;
     /// 删除文件，或目录连同其中的全部内容：载荷是路径，应答为空。
     pub(crate) const REMOVE_ALL: u8 = 19;
@@ -108,6 +109,8 @@ pub(crate) mod kind {
     pub(crate) const SAVE_IDENTITY: u8 = 2;
     /// [`SAVE_END`] 的结果：无法创建临时文件。
     pub(crate) const SAVE_TEMPORARY: u8 = 3;
+    /// [`SAVE_END`] 的结果：文件已被其他程序修改，没有写入。
+    pub(crate) const SAVE_CHANGED: u8 = 4;
     /// 请求成功，载荷是结果。
     pub(crate) const OK: u8 = 0x80;
     /// 请求尚未结束，载荷是结果的一段。运行命令时是输出的一段：来源（`u8`，见 [`STDOUT`]、
@@ -153,7 +156,7 @@ pub(crate) fn fits_frame(payload: &[u8]) -> bool {
 }
 
 pub(crate) fn write_frame(
-    out: &mut impl Write,
+    out: &mut dyn Write,
     kind: u8,
     id: u32,
     payload: &[u8],
@@ -292,9 +295,30 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// 用于判断文件是否变化的大小和修改时间。
+pub(crate) fn write_version(out: Writer, (modified, len): (Option<Stamp>, u64)) -> Writer {
+    let stamp = modified.unwrap_or(Stamp { secs: 0, nanos: 0 });
+    out.u64(len)
+        .flag(modified.is_some())
+        .u64(stamp.secs.cast_unsigned())
+        .u32(stamp.nanos)
+}
+
+pub(crate) fn read_version(input: &mut Reader<'_>) -> io::Result<(Option<Stamp>, u64)> {
+    let len = input.u64()?;
+    let has_modified = input.u8()? != 0;
+    let stamp = Stamp {
+        secs: input.u64()?.cast_signed(),
+        nanos: input.u32()?,
+    };
+    if stamp.nanos >= 1_000_000_000 {
+        return Err(invalid("nanoseconds out of range"));
+    }
+    Ok((has_modified.then_some(stamp), len))
+}
+
 /// 把文件信息写入 `out`。
 pub(crate) fn write_metadata(out: Writer, metadata: &Metadata) -> Writer {
-    let stamp = metadata.modified.unwrap_or(Stamp { secs: 0, nanos: 0 });
     let unix = metadata.unix.unwrap_or(Unix {
         mode: 0,
         uid: 0,
@@ -302,11 +326,8 @@ pub(crate) fn write_metadata(out: Writer, metadata: &Metadata) -> Writer {
         dev: 0,
         ino: 0,
     });
-    out.u8(kind_byte(metadata.kind))
-        .u64(metadata.len)
-        .u8(u8::from(metadata.modified.is_some()))
-        .u64(stamp.secs.cast_unsigned())
-        .u32(stamp.nanos)
+    let out = out.u8(kind_byte(metadata.kind));
+    write_version(out, (metadata.modified, metadata.len))
         .u8(u8::from(metadata.readonly))
         .u8(u8::from(metadata.unix.is_some()))
         .u32(unix.mode)
@@ -319,12 +340,7 @@ pub(crate) fn write_metadata(out: Writer, metadata: &Metadata) -> Writer {
 /// 从 `input` 读出文件信息。
 pub(crate) fn read_metadata(input: &mut Reader<'_>) -> io::Result<Metadata> {
     let kind = read_kind(input.u8()?)?;
-    let len = input.u64()?;
-    let has_modified = input.u8()? != 0;
-    let stamp = Stamp {
-        secs: input.u64()?.cast_signed(),
-        nanos: input.u32()?,
-    };
+    let (modified, len) = read_version(input)?;
     let readonly = input.u8()? != 0;
     let has_unix = input.u8()? != 0;
     let unix = Unix {
@@ -334,13 +350,10 @@ pub(crate) fn read_metadata(input: &mut Reader<'_>) -> io::Result<Metadata> {
         dev: input.u64()?,
         ino: input.u64()?,
     };
-    if stamp.nanos >= 1_000_000_000 {
-        return Err(invalid("nanoseconds out of range"));
-    }
     Ok(Metadata {
         kind,
         len,
-        modified: has_modified.then_some(stamp),
+        modified,
         readonly,
         unix: has_unix.then_some(unix),
     })

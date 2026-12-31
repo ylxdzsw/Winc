@@ -885,36 +885,150 @@ impl App {
             self.request_redraw();
             return;
         };
-        let (dir, name, contents) = (entry.dir.clone(), input.clone(), entry.contents.clone());
+        // 远端空文本先打开标签，只有创建成功才把它和磁盘版本关联。粘贴、预览等仍走正常读取。
+        if entry.kind == EntryKind::File
+            && entry.contents.is_none()
+            && winc_backend::is_remote(&entry.dir)
+        {
+            let path = match winc_editor::entry_path(&root, &entry.dir, &input) {
+                Ok(path) => path,
+                Err(e) => return self.entry_created(entry, Err(e)),
+            };
+            if let Some(id) = self.open_creating(&path) {
+                let dir = entry.dir.clone();
+                let file = path.clone();
+                let configs = self.disk.loads.configs.clone();
+                let create = move || {
+                    winc_editor::create_empty_at(&dir, &file)
+                        .map(|metadata| (metadata, configs.lookup(&file)))
+                };
+                self.file_work(&root, create, move |app, result| {
+                    app.creation_finished(id, &path, entry, result);
+                });
+                return;
+            }
+        }
+        let (dir, contents) = (entry.dir.clone(), entry.contents.clone());
         let kind = match contents {
             Some(_) => EntryKind::File,
             None => entry.kind,
         };
         let create = move || {
-            winc_editor::create_at(&root, &dir, &name, kind, contents.as_deref().unwrap_or(&[]))
+            winc_editor::create_at(
+                &root,
+                &dir,
+                &input,
+                kind,
+                contents.as_deref().unwrap_or(&[]),
+            )
         };
         let at = entry.dir.clone();
         self.file_work(&at, create, move |app, created| {
-            app.entry_created(entry, &input, created);
+            app.entry_created(entry, created);
         });
     }
 
-    /// 新建完成：成功时更新文件树并打开新建的文件，失败时恢复输入行并显示原因。
-    fn entry_created(
+    /// 确认期间用户可以输入、切换或关闭标签，结果只能作用于原标签，不能再打开一次。
+    fn creation_finished(
         &mut self,
-        mut entry: NameInput,
-        input: &str,
-        created: std::io::Result<PathBuf>,
+        id: DocumentId,
+        path: &Path,
+        entry: NameInput,
+        result: std::io::Result<(
+            winc_backend::fs::Metadata,
+            winc_editor::editorconfig::FileConfig,
+        )>,
     ) {
-        match created {
-            Ok(path) => {
-                if let Some(ws) = &mut self.editor.workspace {
-                    ws.created(&path);
-                    if let Some(index) = ws.selected {
-                        self.scroll_tree_to(index, false);
+        self.disk.file_work.creating.remove(&id);
+        let active = self.editor.active().is_some_and(|d| d.id == id);
+        let Some(doc) = self
+            .editor
+            .document_mut(id)
+            .filter(|doc| doc.path.as_deref() == Some(path))
+        else {
+            self.disk.file_work.deferred.retain(|(doc, _)| *doc != id);
+            if result.is_ok()
+                && self
+                    .editor
+                    .workspace
+                    .as_ref()
+                    .is_some_and(|ws| ws.folder_of(path).is_some())
+            {
+                self.record_created(&entry, path, false);
+                self.request_redraw();
+            }
+            return;
+        };
+        match result {
+            Ok((metadata, config)) => {
+                doc.confirm_creation(metadata, config);
+                if active {
+                    self.note_recent_file();
+                }
+                self.record_created(&entry, path, active);
+                self.validate_after_io(id, false);
+            }
+            Err(error) => {
+                // 已有同名文件或断线（是否创建成功未知）：取消暂缓的保存，绝不写回该路径。
+                self.disk.file_work.deferred.retain(|(doc, _)| *doc != id);
+                if doc.history.has_changes() {
+                    doc.untitled_name = Some(doc.name().into_owned());
+                    doc.path = None;
+                    doc.opened_path = None;
+                } else {
+                    self.close_documents(&[id]);
+                    if active && self.focus == Focus::Editor && self.panels.name_input.is_none() {
+                        return self.entry_created(entry, Err(error));
                     }
                 }
+                self.notify(
+                    NoticeKind::Error,
+                    t!(
+                        "workspace-tree-create-failed",
+                        name = winc_editor::display_name(path),
+                        error = error.to_string()
+                    ),
+                );
+            }
+        }
+        self.relayout();
+        self.request_redraw();
+    }
 
+    fn record_created(&mut self, entry: &NameInput, path: &Path, select: bool) {
+        let dir = entry.dir.as_path();
+        // 一次可能创建多级目录（例如 `a/b/c.rs`），文件表从新建的最上一级开始更新。
+        let top = path
+            .ancestors()
+            .find(|p| p.parent() == Some(dir))
+            .unwrap_or(path)
+            .to_owned();
+        if let Some(ws) = &mut self.editor.workspace {
+            if select {
+                // 已有旧扫描在途时仍安排新扫描，以免旧结果把刚插入的文件抹掉。
+                let inserted = entry.kind == EntryKind::File
+                    && winc_backend::is_remote(path)
+                    && top == path
+                    && !self.panels.tree.scans.tickets.is_waiting(dir)
+                    && ws.insert_created_file(path);
+                if !inserted {
+                    ws.created(path);
+                }
+                if let Some(index) = ws.selected {
+                    self.scroll_tree_to(index, false);
+                }
+            } else {
+                ws.refresh_paths(std::slice::from_ref(&top));
+            }
+        }
+        self.picker_touched(vec![top]);
+    }
+
+    /// 新建完成：成功时更新文件树并打开新建的文件，失败时恢复输入行并显示原因。
+    fn entry_created(&mut self, mut entry: NameInput, created: std::io::Result<PathBuf>) {
+        match created {
+            Ok(path) => {
+                self.record_created(&entry, &path, true);
                 self.focus = if entry.kind == EntryKind::Dir {
                     Focus::Tree
                 } else {
@@ -924,15 +1038,6 @@ impl App {
                 if entry.kind == EntryKind::File {
                     self.open_path(&path);
                 }
-
-                // 一次可能创建多级目录（例如 `a/b/c.rs`），文件表从新建的最上一级开始更新。
-                let top = input
-                    .trim()
-                    .trim_matches('/')
-                    .split('/')
-                    .next()
-                    .map(|first| entry.dir.join(first));
-                self.picker_touched(top.into_iter().collect());
             }
             Err(e) => {
                 entry.error = Some(e.to_string());
@@ -1064,4 +1169,32 @@ impl Default for TreeState {
             dragged_out: Vec::new(),
         }
     }
+}
+
+#[test]
+fn remote_creation_preserves_early_edits_and_cancels_the_write_on_collision() {
+    winc_backend::remote::forbid_blocking();
+    let target = winc_backend::Target::connector("creating").unwrap();
+    let dir = winc_backend::virtual_path(&target, b"/work");
+    let path = dir.join("draft.txt");
+    let mut app = App::for_test(Editor::default(), Config::default());
+    app.editor.open_folder_later(&dir).unwrap();
+    app.start_new_entry(false);
+    let entry = app.panels.name_input.take().unwrap();
+    let id = app.open_creating(&path).unwrap();
+    let doc = app.editor.active_mut().unwrap();
+    assert!(!doc.is_pending() && !doc.readonly);
+    doc.execute(Command::Insert("early".into()), 10, 4);
+    app.save_active();
+    assert_eq!(app.disk.file_work.deferred, [(id, false)]);
+    app.creation_finished(
+        id,
+        &path,
+        entry,
+        Err(std::io::ErrorKind::AlreadyExists.into()),
+    );
+    let doc = app.editor.document(id).unwrap();
+    assert!(doc.is_dirty() && doc.path.is_none());
+    assert_eq!(doc.text_range(0, usize::MAX).unwrap(), "early");
+    assert!(app.disk.file_work.deferred.is_empty());
 }

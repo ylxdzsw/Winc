@@ -105,7 +105,9 @@ curl --proto '=https' --tlsv1.2 -fLO https://winc.si/releases/arch/install-arch.
 
 从源码构建时，`cargo build --locked --release -p winc` 只构建桌面端。用 `cargo xtask server` 构建目标主机的服务程序（例如 Linux x64 用 `cargo xtask server x86_64-unknown-linux-musl`），再将**笔记本**上的 `WINC_SERVER_DIR` 指向 `target/remote-server`，或将 `winc-server-<系统>-<架构>` 文件放在 `winc.exe` 旁边。正式发布包已包含这些文件。
 
-Connector 不提供交互式远程终端。断线后沿用 Winc 的重连流程，不重放已发送的操作。保存时断线，请先检查目标文件再重试：写入可能已完成，只是应答未送达。
+新建文本文件时不必等远端确认就能输入。创建失败时，已输入的内容保留在未保存的标签中，不会覆盖同名文件。断线期间仍可编辑已打开的文档，或从内存缓存重新打开最近关闭的小文本文件。缓存内容在后台与远端核对。
+
+本机恢复备份不等于已保存到远端。保存文本前，远端会核对上次读写时的修改时间和大小。保存中途断线而未收到应答时，请保留标签：重连后 Winc 会核对远端内容与发出的字节是否一致，不重放写入。期间新增的编辑仍为未保存状态。Connector 不提供交互式远程终端。
 
 ## Mu 会话（本分支）
 

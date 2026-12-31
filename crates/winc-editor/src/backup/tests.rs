@@ -33,6 +33,33 @@ fn folder_keys_stay_the_same_across_versions() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn remote_recovery_keeps_the_base_size_not_the_draft_size() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = scratch("remote-base");
+    let path = dir.join("a.txt");
+    fs::write(&path, "base").unwrap();
+    let target = crate::test_util::loopback("backup-remote");
+    let file = winc_backend::virtual_path(&target, path.as_os_str().as_bytes());
+    let mut editor = Editor::default();
+    editor.open(&file);
+    let doc = editor.active_mut().unwrap();
+    type_into(doc, 0, "offline ");
+    winc_backend::remote::disconnect(&target);
+    let backups = Backups::new(&dir.join("backups"), None);
+    backups.snapshot(doc, "", 0).unwrap().write().unwrap();
+    let mut restored = Editor::default();
+    let (index, conflict) = restored.restore_backup(&backups.read_all()[0]).unwrap();
+    let draft = &mut restored.documents[index];
+    assert!(!conflict && draft.is_dirty());
+    assert_eq!(draft.disk_stamp(), doc.disk_stamp());
+    let target = crate::test_util::loopback("backup-remote");
+    draft.save().unwrap();
+    assert_eq!(fs::read(path).unwrap(), b"offline base");
+    winc_backend::remote::disconnect(&target);
+}
+
 #[test]
 fn large_unsaved_buffers_are_backed_up_too() {
     // 超过 64 MiB 的未命名文档也会备份，读回来一字不差。

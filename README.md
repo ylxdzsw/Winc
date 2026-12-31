@@ -105,7 +105,9 @@ On Linux, Winc caches the uploaded program under `$XDG_CACHE_HOME/winc/server/<d
 
 For source builds, `cargo build --locked --release -p winc` builds the desktop client **only**. Build the target payloads with `cargo xtask server` (or e.g. `cargo xtask server x86_64-unknown-linux-musl` for a Linux x64 host), then point `WINC_SERVER_DIR` on the **laptop** at `target/remote-server`, or place those `winc-server-<system>-<arch>` files next to `winc.exe`. The normal release packaging already includes them.
 
-Remote interactive terminals are not available over Connector. A lost session uses Winc's normal reconnect behavior; in-flight work is not replayed. If a save was interrupted, check the file before retrying: the write may have finished before its acknowledgment arrived.
+You can type in a new text file while Winc waits for the host to create it. If creation fails, any edits stay in an unsaved tab rather than overwriting an existing file. Open documents and recently closed small text files remain available in memory during a disconnect. Cached files are checked against the host in the background.
+
+A local recovery backup is not a remote save. Winc checks the last known modification time and size on the host before saving text. If the connection drops before a save is confirmed, keep the tab open: on reconnect Winc compares the remote file with the bytes it sent, without replaying the write. Later edits remain unsaved. Remote interactive terminals are not available over Connector.
 
 ## Mu sessions (this fork)
 

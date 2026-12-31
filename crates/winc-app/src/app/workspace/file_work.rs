@@ -6,7 +6,7 @@
 //! 推迟到它完成之后，因为文档的路径要等操作的结果回到界面线程才更新。
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc;
 
@@ -29,6 +29,8 @@ pub(in crate::app) struct FileWork {
     next: u64,
     /// 各操作完成后的处理，按编号取用。
     pending: HashMap<u64, Then>,
+    /// 已可输入但还在等待远端独占创建的文档。确认之前不检查磁盘、不保存。
+    pub(super) creating: HashSet<DocumentId>,
     /// 操作完成之前被推迟的后台保存：文档，以及保存后是否不提示。
     pub(in crate::app) deferred: Vec<(DocumentId, bool)>,
     results: (mpsc::Sender<Done>, mpsc::Receiver<Done>),
@@ -39,6 +41,7 @@ impl Default for FileWork {
         Self {
             next: 0,
             pending: HashMap::new(),
+            creating: HashSet::new(),
             deferred: Vec::new(),
             results: mpsc::channel(),
         }
@@ -93,6 +96,6 @@ impl App {
 
     /// 是否有尚未完成的远端文件操作。
     pub(in crate::app) fn file_work_pending(&self) -> bool {
-        !self.disk.file_work.pending.is_empty()
+        !self.disk.file_work.pending.is_empty() || !self.disk.file_work.creating.is_empty()
     }
 }

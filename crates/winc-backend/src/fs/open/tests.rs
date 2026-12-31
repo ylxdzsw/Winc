@@ -41,6 +41,40 @@ fn the_head_and_the_whole_content_come_from_one_opening() {
 }
 
 #[test]
+fn small_buffers_do_not_multiply_remote_reads() {
+    let (requests, to_server) = io::pipe().unwrap();
+    let (replies, from_server) = io::pipe().unwrap();
+    std::thread::spawn(move || remote::serve(requests, from_server));
+    let target = Target::connector("open-sequential").unwrap();
+    let connection = remote::Connection::over(replies, to_server).unwrap();
+    remote::register(target.clone(), connection);
+
+    let dir = scratch("remote");
+    let file = dir.join("large.bin");
+    let data: Vec<_> = (0..2 << 20).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&file, &data).unwrap();
+    let path = virtual_path(&target, &crate::host_path::wire(&file));
+    let before = remote::requests(&target);
+    let mut opened = open(path, 16).unwrap();
+    // 打开时取回开头一次；每遍再取 1 MiB 和末尾的 4 KiB，第二遍分几次读完末段。
+    for (size, trips) in [(64 << 10, 3), (1024, 5)] {
+        let mut buf = vec![0; size];
+        let mut reader = opened.reader().unwrap();
+        let mut rest = data.as_slice();
+        while !rest.is_empty() {
+            let n = reader.read(&mut buf).unwrap();
+            assert_ne!(n, 0);
+            assert_eq!(&buf[..n], &rest[..n]);
+            rest = &rest[n..];
+        }
+        assert_eq!(reader.read(&mut buf).unwrap(), 0);
+        assert_eq!(remote::requests(&target) - before, trips);
+    }
+    remote::disconnect(&target);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn handles_read_at_offsets_and_keep_the_file_they_opened() {
     let dir = scratch("handle");
     let file = dir.join("data.bin");

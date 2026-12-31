@@ -112,11 +112,11 @@ impl App {
 
     fn saved_in_background(&mut self, (id, quiet, saved): Done) {
         self.disk.saves.running.remove(&id);
+        let again = self.disk.saves.again.remove(&id);
         let Some(doc) = self.editor.document_mut(id) else {
             return;
         };
         let name = doc.name().into_owned();
-        let path = doc.path.clone();
         match doc.finish_save(saved) {
             Ok(()) => {
                 if !quiet {
@@ -127,13 +127,21 @@ impl App {
                 self.run_file_saved(id);
                 self.request_redraw();
             }
-            Err(e) => self.save_failed(id, &name, &e),
+            Err(e) => {
+                if doc.unconfirmed_bytes().is_some() {
+                    self.notify(
+                        NoticeKind::Warning,
+                        winc_i18n::t!("workspace-save-uncertain", name = name),
+                    );
+                } else {
+                    self.save_failed(id, &name, &e);
+                }
+                self.validate_after_io(id, true);
+                return;
+            }
         }
-        // 后台保存期间没有同步磁盘：现在补一次，期间其他程序确实修改过就报冲突。
-        if let Some(path) = path {
-            self.sync_documents(|p| p == path);
-        }
-        if let Some(quiet) = self.disk.saves.again.remove(&id)
+        self.validate_after_io(id, false);
+        if let Some(quiet) = again
             && self.editor.document(id).is_some_and(|d| d.is_dirty())
         {
             self.write_document_with(id, None, quiet, true);

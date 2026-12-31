@@ -590,6 +590,8 @@ pub struct Document {
     disk_mtime: Option<Stamp>,
     /// 最近一次读写时磁盘文件的大小（字节，含 BOM），用于判断文件是否只在末尾追加了内容。
     disk_len: u64,
+    /// 发出了保存但连接中断，尚不知结果：保留当时的撤销版本和实际编码的字节，只供重连核对。
+    unconfirmed: Option<(u64, Arc<[u8]>)>,
     /// 磁盘文件已被其他程序修改，而文档也有未保存的修改：任何一边的内容都不能被静默覆盖。
     ///
     /// 保存或重新加载后清除。
@@ -697,6 +699,7 @@ impl Document {
             text,
             disk_mtime: None,
             disk_len: 0,
+            unconfirmed: None,
             conflict: false,
             pending: false,
             pending_as_text: false,
@@ -1032,6 +1035,12 @@ impl Document {
         document
     }
 
+    /// 离线恢复时空白的初始文本不是原文件，撤销到空白也不能认为已保存。
+    pub(crate) fn restore_remote_base(&mut self, len: u64) {
+        self.disk_len = len;
+        self.history.mark_saved_version(u64::MAX);
+    }
+
     /// 向只读的输出标签（标准输入、格式化工具的输出）末尾追加文本。
     ///
     /// 追加不进入撤销记录，也不算修改。内容不是 `rope`（大文件）时不做改动。
@@ -1333,8 +1342,10 @@ impl Document {
 
     /// 是否有未保存的修改。
     pub fn is_dirty(&self) -> bool {
-        self.history.is_dirty()
-            && !(self.path.is_none() && self.empty_origin && self.text.end_pos() == 0)
+        // 应答丢失时，即使已经撤销到旧基线，也还不知道远端保留的是哪个版本。
+        self.unconfirmed.is_some()
+            || (self.history.is_dirty()
+                && !(self.path.is_none() && self.empty_origin && self.text.end_pos() == 0))
     }
 
     /// 最近一次读写时磁盘文件的修改时间。

@@ -1173,6 +1173,7 @@ fn large_files_wrap_whole_lines_in_the_background() {
 #[test]
 fn a_document_on_a_remote_host_opens_saves_and_notices_changes() {
     use std::os::unix::ffi::OsStrExt;
+    use winc_backend::remote;
 
     let dir = scratch("remote");
     let local = dir.join("notes.py");
@@ -1222,8 +1223,10 @@ fn a_document_on_a_remote_host_opens_saves_and_notices_changes() {
         "# bg\n",
         winc_core::EditKind::Other,
     ));
+    let before = remote::requests(&target);
     let job = doc.begin_save().unwrap().unwrap();
     doc.finish_save(job.run()).unwrap();
+    assert_eq!(remote::requests(&target) - before, 1);
     assert!(!doc.is_dirty() && !doc.in_conflict());
     assert_eq!(
         fs::read_to_string(&local).unwrap(),
@@ -1235,23 +1238,59 @@ fn a_document_on_a_remote_host_opens_saves_and_notices_changes() {
         "# mine\n",
         winc_core::EditKind::Other,
     ));
-    fs::write(&local, "theirs, and longer than before\n").unwrap();
+    let before = remote::requests(&target);
     let job = doc.begin_save().unwrap().unwrap();
+    fs::write(&local, "theirs, and longer than before\n").unwrap();
     assert!(doc.finish_save(job.run()).is_err());
+    assert_eq!(remote::requests(&target) - before, 1);
     assert!(doc.is_dirty() && doc.in_conflict());
+    let current = winc_backend::fs::metadata(&local).unwrap();
+    assert_eq!(
+        (doc.disk_mtime, doc.disk_len),
+        (current.modified, current.len)
+    );
     assert_eq!(
         fs::read_to_string(&local).unwrap(),
         "theirs, and longer than before\n"
     );
 
     // 连接断开：文件不算被删除，保存报错，文档的内容保留。
-    winc_backend::remote::disconnect(&target);
+    remote::disconnect(&target);
     assert!(!doc.deleted_on_disk());
     assert!(doc.save().is_err());
     assert_eq!(
         doc.text.rope().unwrap().to_string(),
         "# mine\n# bg\nprint('agent')\n"
     );
+    fs::remove_dir_all(&dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn remote_save_creates_only_an_intentional_new_file() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = scratch("remote-new");
+    let local = dir.join("note.txt");
+    let target = crate::test_util::loopback("document-remote-new");
+    let far = winc_backend::virtual_path(&target, local.as_os_str().as_bytes());
+    let mut doc = Document::missing(DocumentId(1), far, None);
+    doc.execute(Command::Insert("new".into()), 10, 4);
+    let job = doc.begin_save().unwrap().unwrap();
+    doc.finish_save(job.run()).unwrap();
+    assert_eq!(fs::read(&local).unwrap(), b"new");
+
+    doc.execute(Command::Insert(" edit".into()), 10, 4);
+    let job = doc.begin_save().unwrap().unwrap();
+    fs::remove_file(&local).unwrap();
+    let error = doc.finish_save(job.run()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(!local.exists() && doc.is_dirty() && !doc.is_new_file());
+
+    winc_backend::remote::disconnect(&target);
+    let job = doc.begin_save().unwrap().unwrap();
+    let error = doc.finish_save(job.run()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotConnected);
     fs::remove_dir_all(&dir).unwrap();
 }
 

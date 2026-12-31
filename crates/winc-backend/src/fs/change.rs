@@ -63,6 +63,29 @@ pub fn create_new(path: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// 同 [`create_new`]，并返回新建文件的文件信息。`parents` 为真时先补齐上级目录。
+/// 远端的这些操作只需一次往返。
+///
+/// # Errors
+///
+/// 同 [`create_new`]；创建上级目录或读取文件信息失败时返回对应的 `io::Error`。
+pub fn create_new_with_metadata(
+    path: impl AsRef<Path>,
+    contents: &[u8],
+    parents: bool,
+) -> io::Result<super::Metadata> {
+    let path = path.as_ref();
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    if let Some((connection, parent, path)) = remote::pair(parent, path)? {
+        return connection.create_new_with_metadata(&path, contents, parents.then_some(&parent));
+    }
+    if parents {
+        std::fs::create_dir_all(parent)?;
+    }
+    create_new(path, contents)?;
+    super::metadata(path)
+}
+
 /// 把 `contents` 写入 `path`，文件已存在时覆盖全部内容。
 ///
 /// 不经过临时文件，写入中途失败时文件只剩部分内容；文档的保存使用 [`save`](super::save)。

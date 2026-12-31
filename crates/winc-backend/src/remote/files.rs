@@ -180,6 +180,37 @@ impl Connection {
         self.command(kind::CREATE_NEW, payload)
     }
 
+    /// 一次往返中按需创建上级目录、新建文件并读回文件信息。
+    pub(crate) fn create_new_with_metadata(
+        &self,
+        path: &[u8],
+        contents: &[u8],
+        parent: Option<&[u8]>,
+    ) -> io::Result<Metadata> {
+        let mut requests = Vec::with_capacity(3);
+        if let Some(parent) = parent {
+            let mkdir = Writer::default().bytes(parent).flag(true).finish();
+            requests.push((kind::CREATE_DIR, mkdir));
+        }
+        let create = Writer::default().bytes(path).bytes(contents).finish();
+        requests.push((kind::CREATE_NEW, create));
+        requests.push((kind::METADATA, Writer::default().bytes(path).finish()));
+
+        // 批内某项失败不妨碍后续项执行：新建成功之前不能采用可能属于同名文件的文件信息。
+        let mut replies = self.batch(&requests)?;
+        let metadata = replies
+            .pop()
+            .ok_or_else(|| wire::invalid("short batch reply"))?;
+        for reply in replies {
+            Reader::new(&reply?).finish()?;
+        }
+        let bytes = metadata?;
+        let mut reply = Reader::new(&bytes);
+        let metadata = wire::read_metadata(&mut reply)?;
+        reply.finish()?;
+        Ok(metadata)
+    }
+
     /// 把 `contents` 覆盖写入远端文件 `path`。
     pub(crate) fn write(&self, path: &[u8], contents: &[u8]) -> io::Result<()> {
         let payload = Writer::default().bytes(path).bytes(contents).finish();
@@ -239,24 +270,30 @@ impl Connection {
     pub(crate) fn save(
         &self,
         path: &[u8],
-        bom: bool,
-        in_memory: bool,
+        options: &crate::fs::SaveOptions<'_>,
         write: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     ) -> Result<Metadata, SaveError> {
-        let begin = Writer::default()
+        let mut begin = Writer::default()
             .bytes(path)
-            .flag(bom)
-            .flag(in_memory)
-            .finish();
-        let (id, replies) = self.link.send(kind::SAVE_BEGIN, &begin)?;
+            .flag(options.bom)
+            .flag(options.in_memory)
+            .flag(options.expected.is_some());
+        if let Some(expected) = options.expected {
+            begin = wire::write_version(begin, expected);
+        }
+        let begin = begin.finish();
+        let (id, replies) = self.link.start()?;
         let mut upload = Upload {
             link: &self.link,
             id,
+            begin: Some(&begin),
             pending: Vec::new(),
         };
-        let written = write(&mut upload).and_then(|()| upload.flush());
-        let end = Writer::default().flag(written.is_ok()).finish();
-        self.link.write(kind::SAVE_END, id, &end)?;
+        let written = write(&mut upload);
+        if let Err(error) = upload.send(Some(written.is_ok())) {
+            self.link.forget(id);
+            return Err(error.into());
+        }
         let reply = match replies.recv() {
             Ok(frame) => finish(frame),
             Err(_) => Err(unavailable(Unavailable::Lost)),
@@ -266,10 +303,14 @@ impl Connection {
         let reply = reply?;
         let mut reply = Reader::new(&reply);
         match reply.u8()? {
-            kind::SAVED => {
+            status @ (kind::SAVED | kind::SAVE_CHANGED) => {
                 let metadata = wire::read_metadata(&mut reply)?;
                 reply.finish()?;
-                Ok(metadata)
+                if status == kind::SAVED {
+                    Ok(metadata)
+                } else {
+                    Err(SaveError::Changed(metadata))
+                }
             }
             kind::SAVE_READ_ONLY => Err(SaveError::ReadOnly),
             kind::SAVE_IDENTITY => Err(SaveError::IdentityWouldChange),

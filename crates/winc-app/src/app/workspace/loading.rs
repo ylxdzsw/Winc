@@ -7,7 +7,7 @@
 //! 因为多数文件在两帧以内读完，界面上没有可见的停顿。之后要执行的动作先记下来，读好后由
 //! [`App::when_loaded`] 执行。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,9 @@ type LoadBack = (DocumentId, u64, LoadedFile);
 
 /// 在后台读取的、刚打开的文件。
 pub(crate) struct Loads {
+    /// 最近关闭的远端文本。每份至多 1 MiB，重开时取走，再关闭时才放回。
+    closed: VecDeque<(PathBuf, winc_editor::Opened)>,
+    pub(super) configs: winc_editor::editorconfig::Cache,
     /// 各标签在等待的那一次读取；同一个标签同时只读取一次。
     pub(in crate::app) tickets: Tickets<DocumentId>,
     /// 后台读取结果的通道：发送端交给工作线程，接收端由界面线程轮询。
@@ -78,6 +81,8 @@ impl ReadingBar {
 impl Default for Loads {
     fn default() -> Self {
         Self {
+            closed: VecDeque::new(),
+            configs: Default::default(),
             tickets: Tickets::default(),
             results: mpsc::channel(),
             then: Vec::new(),
@@ -85,6 +90,31 @@ impl Default for Loads {
             held: false,
             progress: HashMap::new(),
             bar: None,
+        }
+    }
+}
+
+impl Loads {
+    pub(in crate::app) fn remember(&mut self, doc: &winc_editor::Document) {
+        if let Some(path) = &doc.path
+            && let Some(opened) = doc.cached_text()
+        {
+            self.closed.retain(|(old, _)| old != path);
+            self.closed.push_front((path.clone(), opened));
+            self.closed.truncate(16);
+        }
+    }
+
+    /// 监视漏报、换工作区时全部失效。改了配置时旧文本附带的设置也不能再用。
+    pub(in crate::app) fn invalidate(&mut self, changed: Option<&[PathBuf]>) {
+        if let Some(paths) = changed
+            && !paths.iter().any(|p| p.ends_with(".editorconfig"))
+        {
+            self.closed
+                .retain(|(file, _)| !paths.iter().any(|path| file.starts_with(path)));
+        } else {
+            self.closed.clear();
+            self.configs = Default::default();
         }
     }
 }
@@ -115,14 +145,27 @@ impl App {
         if self.disk.loads.tickets.is_waiting(&id) {
             return;
         }
+        if let Some(path) = job.cache_path()
+            && let Some(at) = self
+                .disk
+                .loads
+                .closed
+                .iter()
+                .position(|(file, _)| file == path)
+            && let Some((_, opened)) = self.disk.loads.closed.remove(at)
+        {
+            self.adopt_loaded(job.with_opened(opened), true);
+            return;
+        }
         let ticket = self.disk.loads.tickets.issue(id);
         if self.editor.active == Some(index) {
             self.disk.loads.since = Some((id, Instant::now()));
         }
         self.disk.loads.progress.insert(id, job.progress());
         let sender = self.disk.loads.results.0.clone();
+        let configs = self.disk.loads.configs.clone();
         self.spawn_then(UserEvent::Loaded, move || {
-            let _ = sender.send((id, ticket, job.run()));
+            let _ = sender.send((id, ticket, job.run_with_configs(Some(&configs))));
         });
     }
 
@@ -139,30 +182,7 @@ impl App {
             if self.disk.loads.since.is_some_and(|(s, _)| s == id) {
                 self.disk.loads.since = None;
             }
-            // 已不存在的文件不再留在最近打开的文件中：快速打开里点开的可能是别处删掉的文件。
-            if let Some(path) = loaded.missing() {
-                let path = path.to_path_buf();
-                self.forget_recent(&[path]);
-            }
-            let created = loaded.new_file();
-            let Some(index) = self.editor.finish_load(loaded) else {
-                continue;
-            };
-            // 先回到上次的位置，为它记录的跳转（`run_when_loaded`）在后，以跳转为准。
-            self.restore_text_place(index);
-            // 未读取的标签不参与磁盘同步，读取期间文件可能再次被修改：读完后按路径同步一次元数据。
-            if let Some(path) = self.editor.documents[index].path.clone() {
-                self.sync_documents(|p| p == path);
-            }
-            self.diff_source_loaded(index);
-            // 不是当前标签时记录的动作保留，再次切到该标签时由 `run_when_loaded` 执行。
-            if self.editor.active == Some(index) {
-                self.loaded_active();
-                self.run_when_loaded();
-                if created {
-                    self.announce_new_file();
-                }
-            }
+            self.adopt_loaded(loaded, false);
         }
         // 已关闭的标签不再等待读取结果。
         let editor = &self.editor;
@@ -170,6 +190,31 @@ impl App {
             .loads
             .then
             .retain(|(id, _)| editor.index_of(*id).is_some());
+    }
+
+    fn adopt_loaded(&mut self, loaded: LoadedFile, cached: bool) {
+        // 已不存在的文件不再留在最近打开的文件中：快速打开里点开的可能是别处删掉的文件。
+        if let Some(path) = loaded.missing() {
+            let path = path.to_path_buf();
+            self.forget_recent(&[path]);
+        }
+        let created = loaded.new_file();
+        let Some(index) = self.editor.finish_load(loaded) else {
+            return;
+        };
+        // 先回到上次的位置，为它记录的跳转（`run_when_loaded`）在后，以跳转为准。
+        self.restore_text_place(index);
+        // 缓存只用于立即显示，仍在后台验证，期间有了编辑则由磁盘同步报告冲突。
+        self.validate_after_io(self.editor.documents[index].id, cached);
+        self.diff_source_loaded(index);
+        // 不是当前标签时记录的动作保留，再次切到该标签时由 `run_when_loaded` 执行。
+        if self.editor.active == Some(index) {
+            self.loaded_active();
+            self.run_when_loaded();
+            if created {
+                self.announce_new_file();
+            }
+        }
     }
 
     /// 当前标签刚读取完成：重新布局、提示只读的原因、保证光标可见并请求重绘。

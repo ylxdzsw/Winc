@@ -555,6 +555,7 @@ struct Upload {
     path: Vec<u8>,
     bom: bool,
     in_memory: bool,
+    expected: Option<(Option<crate::fs::Stamp>, u64)>,
     content: Vec<u8>,
     /// 超过 [`UPLOAD_MAX`] 之后存放内容的临时文件：已从目录中删除，只由这个句柄引用，关闭后
     /// 占用的空间随即释放。
@@ -569,11 +570,17 @@ impl Upload {
         let mut input = Reader::new(payload);
         let path = input.bytes()?.to_vec();
         let (bom, in_memory) = (input.u8()? != 0, input.u8()? != 0);
+        let expected = if input.u8()? != 0 {
+            Some(wire::read_version(&mut input)?)
+        } else {
+            None
+        };
         input.finish()?;
         Ok(Self {
             path,
             bom,
             in_memory,
+            expected,
             content: Vec::new(),
             spilled: None,
             failed: None,
@@ -641,6 +648,7 @@ fn finish_upload(upload: Option<Upload>, payload: &[u8]) -> io::Result<Vec<u8>> 
     let options = crate::fs::SaveOptions {
         bom: upload.bom,
         in_memory: upload.in_memory,
+        expected: upload.expected,
         ..Default::default()
     };
     // 符号链接写入其指向的文件，不替换链接本身；文件尚不存在时按原路径新建。
@@ -657,6 +665,10 @@ fn finish_upload(upload: Option<Upload>, payload: &[u8]) -> io::Result<Vec<u8>> 
     let result = match saved {
         Ok(metadata) => {
             return Ok(wire::write_metadata(Writer::default().u8(kind::SAVED), &metadata).finish());
+        }
+        Err(crate::fs::SaveError::Changed(metadata)) => {
+            let reply = Writer::default().u8(kind::SAVE_CHANGED);
+            return Ok(wire::write_metadata(reply, &metadata).finish());
         }
         Err(crate::fs::SaveError::ReadOnly) => kind::SAVE_READ_ONLY,
         Err(crate::fs::SaveError::IdentityWouldChange) => kind::SAVE_IDENTITY,
